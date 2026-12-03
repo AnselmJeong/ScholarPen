@@ -332,6 +332,8 @@ export interface FileNode {
   size?: number;
   /** Optional one-based page to reveal when opening a PDF reference. */
   initialPage?: number;
+  /** Passages to highlight in a PDF on that page (citation-check evidence). */
+  highlights?: string[];
 }
 
 /** Background text index of the PDFs under resources/, used to check citations. */

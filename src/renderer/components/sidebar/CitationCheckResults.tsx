@@ -1,77 +1,14 @@
 import React, { useState } from "react";
 import {
-  ISSUE_LABELS, isCitationProblem, verdictLabel,
-  type CitationCheckFinding, type CitationCheckResult, type CitationCheckVerdict,
+  isCitationProblem,
+  type CitationCheckResult, type CitationCheckVerdict,
 } from "@shared/citation-check";
 import type { ProjectFileReference } from "@shared/project-file-reference";
 import { cn } from "@/lib/utils";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
-import { Link } from "@astryxdesign/core/Link";
+import { CitationFindingCard } from "./CitationFindingCard";
 
-const ORDER: CitationCheckVerdict[] = ["contradicted", "overclaim", "partial", "unsupported", "unverifiable", "supported"];
-
-function verdictTone(finding: CitationCheckFinding): "success" | "neutral" | "warning" | "error" {
-  if (finding.verdict === "supported") return "success";
-  if (finding.verdict === "unverifiable") return "neutral";
-  if (finding.verdict === "unsupported" && finding.basis === "abstract") return "warning";
-  return "error";
-}
-
-function BasisBadge({ finding }: { finding: CitationCheckFinding }) {
-  if (finding.basis === "fulltext") {
-    return <span title="resources/의 원문 PDF에서 관련 단락을 찾아 판단했습니다."><Badge variant="info" label="원문 PDF 확인" /></span>;
-  }
-  if (finding.basis === "abstract") {
-    return <span title="원문 PDF가 없어 OpenAlex 초록만으로 판단했습니다. 본문에만 있는 내용은 확인하지 못합니다."><Badge variant="warning" label="초록만 확인 · 확실성 낮음" /></span>;
-  }
-  return <Badge label="원문·초록 없음" />;
-}
-
-function FindingCard({ finding, onOpenProjectSource }: {
-  finding: CitationCheckFinding;
-  onOpenProjectSource?: (reference: ProjectFileReference) => void;
-}) {
-  const problem = isCitationProblem(finding);
-  const openPdf = (page?: number) => {
-    if (finding.pdfRelpath) onOpenProjectSource?.({ relativePath: finding.pdfRelpath, page });
-  };
-  return <article className={cn("space-y-2 rounded-lg border bg-background p-3", problem ? "border-destructive/40" : "border-border")}>
-    <div className="flex flex-wrap items-center gap-1">
-      <span className="font-mono-ui text-xs text-foreground">[@{finding.citekey}]</span>
-      <Badge variant={verdictTone(finding)} label={verdictLabel(finding)} />
-      <BasisBadge finding={finding} />
-      {finding.issue && <Badge label={ISSUE_LABELS[finding.issue]} />}
-      {finding.retracted && <Badge variant="error" label="철회된 논문" />}
-    </div>
-    {(finding.title || finding.authors) && <p className="text-xs text-muted-foreground">
-      {finding.authors ?? "저자 미상"} ({finding.year ?? "n.d."}). {finding.title}
-      {finding.pdfRelpath && onOpenProjectSource && <>{" · "}<Link onClick={() => openPdf()}>PDF 열기</Link></>}
-    </p>}
-    <div className="space-y-0.5">
-      <p className="text-[11px] font-medium text-muted-foreground">문장</p>
-      <p className="text-xs leading-relaxed">{finding.sentence}</p>
-      {finding.coCited.length > 0 && <p className="text-[11px] text-muted-foreground">함께 인용: {finding.coCited.map(key => `@${key}`).join(", ")}</p>}
-    </div>
-    {finding.reason && <div className="space-y-0.5">
-      <p className="text-[11px] font-medium text-muted-foreground">{problem ? "오류로 본 이유" : "판단"}</p>
-      <p className="text-xs leading-relaxed">{finding.reason}</p>
-    </div>}
-    {finding.quotes.length > 0 && <div className="space-y-1">
-      <p className="text-[11px] font-medium text-muted-foreground">원문 근거 (원문에서 확인된 문장)</p>
-      {finding.quotes.map((quote, index) => <blockquote key={index} className="border-l-2 border-primary/30 pl-2 text-xs leading-relaxed whitespace-pre-wrap">
-        “{quote.text}”
-        {quote.page !== null && finding.pdfRelpath && onOpenProjectSource
-          ? <> <Link onClick={() => openPdf(quote.page ?? undefined)}>p. {quote.page}</Link></>
-          : quote.page !== null ? <span className="text-[11px] text-muted-foreground"> p. {quote.page}</span> : <span className="text-[11px] text-muted-foreground"> (초록)</span>}
-      </blockquote>)}
-    </div>}
-    {finding.suggestion && <div className="space-y-0.5 rounded-md bg-muted/60 p-2">
-      <p className="text-[11px] font-medium text-muted-foreground">{finding.verdict === "unsupported" ? "개선 방법" : "개선안"}</p>
-      <p className="text-xs leading-relaxed">{finding.suggestion}</p>
-    </div>}
-  </article>;
-}
+const ORDER: CitationCheckVerdict[] = ["contradicted", "overclaim", "partial", "unsupported", "unverifiable", "supported", "not-checkable"];
 
 export function CitationCheckResults({ result, onOpenProjectSource, onApplyRevision }: {
   result: CitationCheckResult;
@@ -83,6 +20,7 @@ export function CitationCheckResults({ result, onOpenProjectSource, onApplyRevis
   const problems = findings.filter(isCitationProblem);
   const supported = findings.filter(finding => finding.verdict === "supported");
   const unverifiable = findings.filter(finding => finding.verdict === "unverifiable");
+  const notCheckable = findings.filter(finding => finding.verdict === "not-checkable");
   const fulltext = result.findings.filter(finding => finding.basis === "fulltext").length;
   const abstract = result.findings.filter(finding => finding.basis === "abstract").length;
   const revision = result.revision;
@@ -98,7 +36,8 @@ export function CitationCheckResults({ result, onOpenProjectSource, onApplyRevis
       <h2 className="text-sm font-semibold">인용 확인</h2>
       <p className="mt-1 text-xs text-muted-foreground">
         인용 {result.findings.length}건 · 문제 {problems.length} · 지지 {supported.length} · 확인 불가 {unverifiable.length}
-        {" "}(원문 PDF {fulltext}, 초록만 {abstract}). 원문 PDF를 본 판정이 초록만 본 판정보다 확실합니다. 근거 문장은 원문에 그대로 있는 것만 표시합니다.
+        {notCheckable.length > 0 && <> · 확인 대상 아님 {notCheckable.length}</>}
+        {" "}(원문 PDF {fulltext}, 초록만 {abstract}). 문장이 이 문헌에 귀속하는 주장을 하나씩 확인합니다. 원문 PDF를 본 판정이 초록만 본 판정보다 확실하고, 근거 문장은 원문에 그대로 있는 것만 표시합니다.
       </p>
     </div>
     {result.notices.length > 0 && <div role="status" className="space-y-1 rounded-md bg-muted p-2 text-xs text-muted-foreground">
@@ -114,16 +53,23 @@ export function CitationCheckResults({ result, onOpenProjectSource, onApplyRevis
     </div>}
     {problems.length > 0 && <section className="space-y-2" aria-label="문제가 있는 인용">
       <h3 className="text-sm font-semibold">확인이 필요한 인용 <span className="text-muted-foreground">{problems.length}건</span></h3>
-      {problems.map((finding, index) => <FindingCard key={`p${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
+      {problems.map((finding, index) => <CitationFindingCard key={`p${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
     </section>}
     {unverifiable.length > 0 && <section className="space-y-2" aria-label="확인하지 못한 인용">
       <h3 className="text-sm font-semibold">확인하지 못한 인용 <span className="text-muted-foreground">{unverifiable.length}건</span></h3>
-      {unverifiable.map((finding, index) => <FindingCard key={`u${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
+      {unverifiable.map((finding, index) => <CitationFindingCard key={`u${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
     </section>}
     {supported.length > 0 && <details className="space-y-2" open={problems.length === 0}>
       <summary className="cursor-pointer text-sm font-semibold">지지되는 인용 <span className="text-muted-foreground">{supported.length}건</span></summary>
       <div className="mt-2 space-y-2">
-        {supported.map((finding, index) => <FindingCard key={`s${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
+        {supported.map((finding, index) => <CitationFindingCard key={`s${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
+      </div>
+    </details>}
+    {notCheckable.length > 0 && <details className="space-y-2">
+      <summary className="cursor-pointer text-sm font-semibold">확인 대상이 아닌 인용 <span className="text-muted-foreground">{notCheckable.length}건</span></summary>
+      <p className="mt-1 text-xs text-muted-foreground">문장이 이 문헌에 원문으로 확인할 수 있는 주장을 귀속하지 않아(평가나 다른 인용과 함께하는 일반 진술) 원문을 읽지 않았습니다.</p>
+      <div className="mt-2 space-y-2">
+        {notCheckable.map((finding, index) => <CitationFindingCard key={`n${index}`} finding={finding} onOpenProjectSource={onOpenProjectSource} />)}
       </div>
     </details>}
   </div>;

@@ -45,6 +45,7 @@ import { getEditorCollab } from "./collab/editor-collab";
 import { waitForDocumentEditor, type AssistantEditDispatch } from "./ai/document-edit-request";
 import type { AssistantEditRequest } from "@shared/agent-document-edit";
 import { ProjectPanel } from "./components/sidebar/ProjectPanel";
+import { CitationAuditPanel } from "./components/sidebar/CitationAuditPanel";
 
 type AppView = "editor" | "settings";
 type SaveStatus = "saved" | "saving" | "unsaved";
@@ -250,13 +251,18 @@ export function App() {
     if (!relativePath) return;
     const name = relativePath.split("/").at(-1) ?? relativePath;
     const extension = name.split(".").at(-1)?.toLowerCase();
-    handleFileSelect({
+    // Citation evidence opens beside the manuscript, so the sentence and its source are seen together.
+    const open = reference.highlights?.length && extension === "pdf"
+      ? (file: FileNode) => { setReviewWorkspaceOpen(false); editorGroupRef.current?.openFileBeside(file); setCurrentView("editor"); }
+      : handleFileSelect;
+    open({
       name,
       path: `${activeEditingProject.path.replace(/\/$/, "")}/${relativePath}`,
       kind: extension === "pdf" ? "pdf" : extension === "md" ? "note" : "unknown",
       isDirectory: false,
       lastModified: Date.now(),
       initialPage: reference.page,
+      ...(reference.highlights?.length ? { highlights: reference.highlights } : {}),
     });
   }, [activeEditingProject, handleFileSelect, refreshFileTree]);
 
@@ -706,6 +712,12 @@ export function App() {
                       path: `${activeEditingProject.path.replace(/\/$/, "")}/documents/${filename}`,
                       kind: "document", isDirectory: false, lastModified: Date.now() });
                   }} />
+                )}
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col" style={{ display: rightPanelTab === "citations" ? "flex" : "none" }}>
+                {rightPanelTab === "citations" && (
+                  <CitationAuditPanel projectPath={activeEditingProject?.path} editor={activeEditor} onOpenProjectSource={handleOpenProjectSource}
+                    document={activeFile?.kind === "document" && activeEditingProject ? documentRelativeFilename(activeEditingProject.path, activeFile.path) : null} />
                 )}
               </div>
               <div className="flex min-h-0 flex-1 [&>*]:!border-l-0" style={{ display: rightPanelTab === "assistant" ? "flex" : "none" }}>

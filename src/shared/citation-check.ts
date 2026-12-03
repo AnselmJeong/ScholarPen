@@ -4,14 +4,22 @@ export const CITATION_CHECK_MARKER = "[ScholarPen Citation Check v1]\n";
 export const MAX_CHECKED_CITATIONS = 12;
 
 export type CitationCheckVerdict =
-  | "supported" | "partial" | "overclaim" | "contradicted" | "unsupported" | "unverifiable";
+  | "supported" | "partial" | "overclaim" | "contradicted" | "unsupported" | "unverifiable"
+  /** The sentence attributes nothing to the work that reading it could confirm (an evaluation, a pointer). */
+  | "not-checkable";
+/** Verdict on one claim a sentence attributes to a work. */
+export type CitationPointVerdict = "supported" | "partial" | "overclaim" | "contradicted" | "unsupported" | "unverifiable";
 export type CitationCheckIssue =
   | "overgeneralization" | "causal-language" | "population" | "certainty"
   | "secondary-source" | "wrong-detail" | "off-topic" | "other";
 /** What the judgment rests on: passages of the original PDF, its OpenAlex abstract, or nothing. */
 export type CitationSourceBasis = "fulltext" | "abstract" | "none";
+/** For a PDF: whether the judge read the whole paper or passages retrieved for the claims. */
+export type CitationSourceCoverage = "whole" | "passages";
 
 export const CITATION_CHECK_VERDICTS: readonly CitationCheckVerdict[] =
+  ["supported", "partial", "overclaim", "contradicted", "unsupported", "unverifiable", "not-checkable"];
+export const CITATION_POINT_VERDICTS: readonly CitationPointVerdict[] =
   ["supported", "partial", "overclaim", "contradicted", "unsupported", "unverifiable"];
 export const CITATION_CHECK_ISSUES: readonly CitationCheckIssue[] =
   ["overgeneralization", "causal-language", "population", "certainty", "secondary-source", "wrong-detail", "off-topic", "other"];
@@ -20,6 +28,26 @@ export interface CitationCheckQuote {
   text: string;
   /** PDF page of the quoted passage; null for an abstract. */
   page: number | null;
+  /**
+   * Position of the sentence in the source text the judge read ("12.3": passage
+   * 12, sentence 3; "A.2": the abstract's second sentence). The judge names
+   * evidence by tag and the app copies the text, so a quote cannot be invented.
+   * Absent in results made before tags.
+   */
+  tag?: string;
+}
+
+/** One claim a citing sentence attributes to the cited work. */
+export interface CitationClaimPoint {
+  /** Standalone, with its qualifiers, in the language of the sentence. */
+  text: string;
+  /** Reading the cited work alone could confirm it (not an evaluation, not about other works). */
+  checkable: boolean;
+  /** The sentence clearly attributes it to this work, not possibly to another one. */
+  attributed: boolean;
+  /** Absent when the claim was not judged (not checkable or not clearly attributed). */
+  verdict?: CitationPointVerdict;
+  evidence?: CitationCheckQuote[];
 }
 
 export interface CitationCheckFinding {
@@ -39,10 +67,18 @@ export interface CitationCheckFinding {
   quotes: CitationCheckQuote[];
   suggestion: string | null;
   retracted: boolean;
+  /** The claims the sentence attributes to the work, each judged on its own. */
+  points?: CitationClaimPoint[];
+  coverage?: CitationSourceCoverage;
+  /** Paragraph of the audited document that holds the sentence. */
+  blockId?: string;
+  /** The sentence as written, citations as [@key]: finds it again in the editor. */
+  rawSentence?: string;
 }
 
 export interface CitationCheckResult {
-  version: 1;
+  /** 2 adds claim points and sentence tags; version 1 results still render. */
+  version: 1 | 2;
   requestId: string;
   selectedText: string;
   findings: CitationCheckFinding[];
@@ -55,6 +91,8 @@ export interface CitationInstance {
   citekey: string;
   /** Sentence without citation markers, for display. */
   sentence: string;
+  /** The sentence as written, with its own citations as [@key]. */
+  raw: string;
   /** Sentence for the judge: [★] marks this citation, [other citation] the rest. */
   markedSentence: string;
   /** The sentence before, to resolve references such as "this effect". */
@@ -120,9 +158,13 @@ export function extractCitationInstances(text: string): CitationInstance[] {
     // A citation after the full stop sits outside the sentence span; extend over it.
     const sameSentence = assigned.filter(other => other.sentence === group.sentence);
     const to = Math.max(span.to, ...sameSentence.map(other => other.end));
-    const raw = text.slice(span.from, to);
-    const sentence = clean(raw);
+    const sentence = clean(text.slice(span.from, to));
     if (!sentence.replace(/[\p{P}\s]/gu, "")) continue;
+    // The sentence as written starts after any citation that closes the sentence before it.
+    const from = Math.max(span.from, ...assigned
+      .filter(other => other.sentence < group.sentence && other.start >= span.from && other.end <= to)
+      .map(other => other.end));
+    const raw = text.slice(from, to).replace(/\s+/g, " ").trim();
     const previous = group.sentence > 0 ? clean(text.slice(spans[group.sentence - 1].from, spans[group.sentence - 1].to)) : "";
     for (const citekey of group.keys) {
       const identity = `${citekey}\u0000${sentence}`;
@@ -143,6 +185,7 @@ export function extractCitationInstances(text: string): CitationInstance[] {
       instances.push({
         citekey,
         sentence,
+        raw,
         markedSentence: marked.replace(/\s+/g, " ").trim(),
         context: previous,
         coCited: [...new Set(sameSentence.flatMap(other => other.keys))].filter(key => key !== citekey),
@@ -164,23 +207,41 @@ export function serializeCitationCheckResult(result: CitationCheckResult): strin
   return `\n\n${CITATION_CHECK_MARKER}${JSON.stringify(result)}`;
 }
 
+function isQuote(value: unknown): boolean {
+  return record(value) && typeof value.text === "string" && (value.page === null || typeof value.page === "number") &&
+    (value.tag === undefined || typeof value.tag === "string");
+}
+
+function isPoint(value: unknown): boolean {
+  return record(value) && typeof value.text === "string" && typeof value.checkable === "boolean" && typeof value.attributed === "boolean" &&
+    (value.verdict === undefined || CITATION_POINT_VERDICTS.includes(value.verdict as CitationPointVerdict)) &&
+    (value.evidence === undefined || (Array.isArray(value.evidence) && value.evidence.every(isQuote)));
+}
+
+/** A finding as saved in a chat message or an audit report. */
+export function isCitationCheckFinding(item: unknown): item is CitationCheckFinding {
+  return record(item) && typeof item.citekey === "string" && typeof item.sentence === "string" && strings(item.coCited) &&
+    [item.title, item.authors, item.year, item.doi, item.pdfRelpath, item.suggestion].every(nullableString) &&
+    ["fulltext", "abstract", "none"].includes(String(item.basis)) &&
+    CITATION_CHECK_VERDICTS.includes(item.verdict as CitationCheckVerdict) &&
+    (item.issue === null || CITATION_CHECK_ISSUES.includes(item.issue as CitationCheckIssue)) &&
+    typeof item.reason === "string" && typeof item.retracted === "boolean" &&
+    Array.isArray(item.quotes) && item.quotes.every(isQuote) &&
+    (item.points === undefined || (Array.isArray(item.points) && item.points.every(isPoint))) &&
+    (item.coverage === undefined || item.coverage === "whole" || item.coverage === "passages") &&
+    (item.blockId === undefined || typeof item.blockId === "string") &&
+    (item.rawSentence === undefined || typeof item.rawSentence === "string");
+}
+
 /** Validate saved text before rendering it as an interactive result. */
 export function parseCitationCheckResult(text: string): CitationCheckResult | null {
   const index = text.indexOf(CITATION_CHECK_MARKER);
   if (index < 0) return null;
   try {
     const value: unknown = JSON.parse(text.slice(index + CITATION_CHECK_MARKER.length));
-    if (!record(value) || value.version !== 1 || typeof value.requestId !== "string" || typeof value.selectedText !== "string" ||
+    if (!record(value) || (value.version !== 1 && value.version !== 2) || typeof value.requestId !== "string" || typeof value.selectedText !== "string" ||
       !strings(value.notices) || !Array.isArray(value.findings) || !nullableString(value.revision)) return null;
-    for (const item of value.findings) {
-      if (!record(item) || typeof item.citekey !== "string" || typeof item.sentence !== "string" || !strings(item.coCited) ||
-        ![item.title, item.authors, item.year, item.doi, item.pdfRelpath, item.suggestion].every(nullableString) ||
-        !["fulltext", "abstract", "none"].includes(String(item.basis)) ||
-        !CITATION_CHECK_VERDICTS.includes(item.verdict as CitationCheckVerdict) ||
-        !(item.issue === null || CITATION_CHECK_ISSUES.includes(item.issue as CitationCheckIssue)) ||
-        typeof item.reason !== "string" || typeof item.retracted !== "boolean" || !Array.isArray(item.quotes) ||
-        !item.quotes.every(quote => record(quote) && typeof quote.text === "string" && (quote.page === null || typeof quote.page === "number"))) return null;
-    }
+    if (!value.findings.every(isCitationCheckFinding)) return null;
     return value as unknown as CitationCheckResult; // The persisted shape was checked above.
   } catch { return null; }
 }
@@ -192,7 +253,31 @@ export const VERDICT_LABELS: Record<CitationCheckVerdict, string> = {
   contradicted: "원문과 반대",
   unsupported: "원문에 근거 없음",
   unverifiable: "확인 불가",
+  "not-checkable": "확인 대상 아님",
 };
+
+export const POINT_VERDICT_LABELS: Record<CitationPointVerdict, string> = {
+  supported: "지지됨",
+  partial: "일부만 지지",
+  overclaim: "과장",
+  contradicted: "원문과 반대",
+  unsupported: "근거 없음",
+  unverifiable: "확인 불가",
+};
+
+/** Identifies a finding across runs: the same work cited by the same sentence of the same paragraph. */
+export function citationFindingKey(finding: Pick<CitationCheckFinding, "citekey" | "sentence" | "blockId">): string {
+  return `${finding.citekey}\u0000${finding.blockId ?? ""}\u0000${finding.sentence}`;
+}
+
+/**
+ * What the author saw when marking a finding as reviewed. A mark counts only
+ * while the finding still has this fingerprint: a new verdict, a source now
+ * read in full, or a changed claim asks for review again.
+ */
+export function citationFindingFingerprint(finding: Pick<CitationCheckFinding, "verdict" | "basis" | "points">): string {
+  return JSON.stringify([finding.verdict, finding.basis, (finding.points ?? []).map(point => [point.text, point.verdict ?? null])]);
+}
 
 export const ISSUE_LABELS: Record<CitationCheckIssue, string> = {
   "overgeneralization": "과잉 일반화",
@@ -222,6 +307,7 @@ export function citationCheckResultText(result: CitationCheckResult): string {
       `[@${finding.citekey}] ${verdictLabel(finding)} · ${finding.basis === "fulltext" ? "원문 확인" : finding.basis === "abstract" ? "초록만 확인" : "원문 없음"}`,
       `문장: ${finding.sentence}`,
       finding.issue ? `유형: ${ISSUE_LABELS[finding.issue]}` : "",
+      ...(finding.points ?? []).map(point => `주장: ${point.text} — ${point.verdict ? POINT_VERDICT_LABELS[point.verdict] : "확인 대상 아님"}`),
       finding.reason ? `이유: ${finding.reason}` : "",
       ...finding.quotes.map(quote => `원문${quote.page ? ` (p. ${quote.page})` : ""}: “${quote.text}”`),
       finding.suggestion ? `개선안: ${finding.suggestion}` : "",

@@ -48,6 +48,7 @@ import type { AssistantEditRequest, AssistantEditResult } from "../shared/agent-
 import type { HistoryEntry, HistoryEntryKind, HistoryVersion } from "../shared/collab/history";
 import type { Glossary } from "../shared/glossary";
 import type { ManuscriptMapView } from "../shared/manuscript-map";
+import type { CitationAuditView } from "../shared/citation-audit";
 import type { ConsistencyView } from "../shared/consistency-report";
 
 type MenuActionHandler = (action: string) => void;
@@ -110,6 +111,8 @@ const strictRpcMethods = new Set([
   "saveGlossary",
   "updateManuscriptMap",
   "runConsistencyCheck",
+  "citationAuditRun",
+  "citationAuditMarkReviewed",
 ]);
 
 // Create Electrobun RPC client for webview using defineRPC
@@ -289,9 +292,66 @@ function browserDemoMock(method: string): unknown {
         heading("Aims", 2),
         paragraph("We test three predictions, each preregistered before data collection."),
       ];
+    case "citationAuditView":
+    case "citationAuditRun":
+    case "citationAuditMarkReviewed":
+      return demoCitationAudit(now);
     default:
       return undefined;
   }
+}
+
+/** A sample audit for the `?demo` design preview. */
+function demoCitationAudit(now: number): CitationAuditView {
+  const smith = { title: "Sleep loss and working memory under load", authors: "Smith & Jones", year: "2021", doi: "10.1000/demo.1" };
+  const base = { coCited: [], issue: null, suggestion: null, retracted: false, quotes: [], blockId: "demo-intro" };
+  return {
+    job: { state: "done", finishedAt: now },
+    report: {
+      version: 1, document: "introduction.scholarpen.json", createdAt: now - 3_600_000, updatedAt: now - 60_000,
+      notices: [], reviewed: {},
+      recheck: { citekeys: ["smith2021sleep"], at: now - 60_000, reason: "pdf-added" },
+      works: [
+        { citekey: "smith2021sleep", inBibliography: true, ...smith, basis: "fulltext", pdfRelpath: "resources/smith2021sleep.pdf", coverage: "whole", retracted: false, lookedUp: true },
+        { citekey: "lee2019load", inBibliography: true, title: "Task load moderates sleep effects", authors: "Lee et al.", year: "2019", doi: null, basis: "abstract", pdfRelpath: null, retracted: false, lookedUp: true },
+        { citekey: "park2020review", inBibliography: true, title: "A review of sleep research", authors: "Park", year: "2020", doi: null, basis: "none", pdfRelpath: null, retracted: false, lookedUp: false },
+      ],
+      findings: [
+        {
+          ...base, citekey: "smith2021sleep", ...smith, basis: "fulltext", pdfRelpath: "resources/smith2021sleep.pdf", coverage: "whole",
+          sentence: "Sleep deprivation impairs working memory in all adults.",
+          rawSentence: "Sleep deprivation impairs working memory in all adults [@smith2021sleep].",
+          verdict: "overclaim", issue: "overgeneralization",
+          reason: "The paper reports the impairment only under high task load, in young adults.",
+          suggestion: "Sleep deprivation impairs working memory under high task load in young adults.",
+          points: [
+            { text: "Sleep deprivation impairs working memory", checkable: true, attributed: true, verdict: "partial",
+              evidence: [{ text: "Accuracy fell after one night without sleep only in the high-load condition.", page: 4, tag: "7.2" }] },
+            { text: "The effect holds in all adults", checkable: true, attributed: true, verdict: "overclaim",
+              evidence: [{ text: "Participants were 48 healthy students aged 19-26.", page: 2, tag: "3.1" }] },
+          ],
+          quotes: [
+            { text: "Accuracy fell after one night without sleep only in the high-load condition.", page: 4, tag: "7.2" },
+            { text: "Participants were 48 healthy students aged 19-26.", page: 2, tag: "3.1" },
+          ],
+        },
+        {
+          ...base, citekey: "lee2019load", title: "Task load moderates sleep effects", authors: "Lee et al.", year: "2019", doi: null,
+          basis: "abstract", pdfRelpath: null, sentence: "The effect depends on task load.", rawSentence: "The effect depends on task load [@lee2019load].",
+          verdict: "supported", reason: "The abstract states that the effect grows with task load.",
+          points: [{ text: "The effect depends on task load", checkable: true, attributed: true, verdict: "supported",
+            evidence: [{ text: "Effects of sleep loss increased with working-memory load.", page: null, tag: "A.3" }] }],
+          quotes: [{ text: "Effects of sleep loss increased with working-memory load.", page: null, tag: "A.3" }],
+        },
+        {
+          ...base, citekey: "park2020review", title: "A review of sleep research", authors: "Park", year: "2020", doi: null,
+          basis: "none", pdfRelpath: null, sentence: "Sleep research has a long history.", rawSentence: "Sleep research has a long history [@park2020review].",
+          verdict: "not-checkable", reason: "원문을 읽어 확인할 수 있고 이 문헌에 분명히 귀속되는 주장이 없어 확인하지 않았습니다.",
+          points: [{ text: "Sleep research has a long history", checkable: false, attributed: true }],
+        },
+      ],
+    },
+  };
 }
 
 // Fallback mock for browser development
@@ -318,6 +378,7 @@ function mockRpc(method: string, _args: unknown[]): unknown {
     getGlossary: { entries: [] },
     getManuscriptMap: { documents: [], job: { state: "idle" } },
     getConsistencyReport: { report: null, job: { state: "idle" } },
+    citationAuditView: { report: null, job: { state: "idle" } },
     loadBibtex: "",
     readBibliography: "",
     mergeBibtex: {
@@ -679,4 +740,10 @@ export const rpc = {
   updateManuscriptMap: (projectPath: string) => call<ManuscriptMapView>("updateManuscriptMap", { projectPath }),
   getConsistencyReport: (projectPath: string) => call<ConsistencyView>("getConsistencyReport", { projectPath }),
   runConsistencyCheck: (projectPath: string) => call<ConsistencyView>("runConsistencyCheck", { projectPath }),
+  citationAuditView: (projectPath: string, document: string) =>
+    call<CitationAuditView>("citationAuditView", { projectPath, document }),
+  citationAuditRun: (projectPath: string, document: string, citekeys?: string[]) =>
+    call<CitationAuditView>("citationAuditRun", { projectPath, document, citekeys }),
+  citationAuditMarkReviewed: (projectPath: string, document: string, key: string, fingerprint: string | null) =>
+    call<CitationAuditView>("citationAuditMarkReviewed", { projectPath, document, key, fingerprint }),
 };

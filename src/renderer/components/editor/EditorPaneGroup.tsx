@@ -41,6 +41,8 @@ interface PaneState {
 
 export interface EditorPaneGroupHandle {
   openFile: (file: FileNode) => void;
+  /** Opens the file in the pane beside the focused one (splitting when needed), so both stay visible. */
+  openFileBeside: (file: FileNode) => void;
   saveActiveEditor: () => void;
   prepareReview: () => Promise<void>;
   prepareFileDeletion: (filePath: string) => Promise<() => void>;
@@ -232,6 +234,18 @@ export const EditorPaneGroup = forwardRef<EditorPaneGroupHandle, EditorPaneGroup
           if (listChangeSets(editor.prosemirrorState.doc).length) throw new Error("열린 원고의 미결정 변경 제안을 먼저 수락 또는 거절해 주세요.");
         }
         await saveAllOpenDocuments();
+      },
+      openFileBeside(file: FileNode) {
+        if (file.isDirectory) return;
+        const show = (prev: PaneState): PaneState => {
+          const existing = prev.tabs.find((t) => t.file.path === file.path);
+          if (existing) return { ...prev, tabs: prev.tabs.map((tab) => tab.id === existing.id ? { ...tab, file } : tab), activeTabId: existing.id };
+          const tab: EditorTab = { id: crypto.randomUUID(), file };
+          return { tabs: [...prev.tabs, tab], activeTabId: tab.id };
+        };
+        // Focus stays on the pane the author is reading.
+        if (focusedPaneRef.current === "right") setLeftPane(show);
+        else setRightPane((prev) => show(prev ?? { tabs: [], activeTabId: null }));
       },
       openFile(file: FileNode) {
         if (file.isDirectory) return;

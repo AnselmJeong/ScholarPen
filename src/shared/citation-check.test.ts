@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  extractCitationInstances, parseCitationCheckResult, serializeCitationCheckResult, verdictLabel,
-  type CitationCheckResult,
+  citationFindingFingerprint, citationFindingKey, extractCitationInstances, parseCitationCheckResult,
+  serializeCitationCheckResult, verdictLabel,
+  type CitationCheckFinding, type CitationCheckResult,
 } from "./citation-check";
 
 describe("extractCitationInstances", () => {
@@ -39,6 +40,16 @@ describe("extractCitationInstances", () => {
     expect(instances.map(item => item.sentence)).toEqual(["First claim.", "Second claim."]);
   });
 
+  test("keeps each sentence as written, with only its own citations, to find it again in the editor", () => {
+    const instances = extractCitationInstances("Intro text. First claim [@a2020, p. 4]. [@b2021] Second   claim [@c2022; @d2023].");
+    expect(instances.map(item => [item.citekey, item.raw])).toEqual([
+      ["a2020", "First claim [@a2020, p. 4]. [@b2021]"],
+      ["b2021", "First claim [@a2020, p. 4]. [@b2021]"],
+      ["c2022", "Second claim [@c2022; @d2023]."],
+      ["d2023", "Second claim [@c2022; @d2023]."],
+    ]);
+  });
+
   test("returns nothing for a passage without citations", () => {
     expect(extractCitationInstances("No citations here.")).toEqual([]);
   });
@@ -66,5 +77,38 @@ describe("result persistence", () => {
   test("labels abstract-only absence as weaker than a miscitation", () => {
     expect(verdictLabel({ verdict: "unsupported", basis: "abstract" })).toBe("초록에서 확인 안 됨");
     expect(verdictLabel({ verdict: "unsupported", basis: "fulltext" })).toBe("원문에 근거 없음");
+  });
+});
+
+describe("claims, version 2 and reviewed marks", () => {
+  const finding: CitationCheckFinding = {
+    citekey: "a", sentence: "Claim.", coCited: [], title: null, authors: null, year: null, doi: null,
+    basis: "fulltext", pdfRelpath: "resources/a.pdf", verdict: "overclaim", issue: "population", reason: "r",
+    quotes: [{ text: "Mice slept less.", page: 3, tag: "4.1" }], suggestion: "s", retracted: false, coverage: "whole",
+    blockId: "p1", rawSentence: "Claim [@a].",
+    points: [
+      { text: "Sleep loss impairs memory in patients", checkable: true, attributed: true, verdict: "overclaim", evidence: [{ text: "Mice slept less.", page: 3, tag: "4.1" }] },
+      { text: "A landmark study", checkable: false, attributed: true },
+    ],
+  };
+  const result: CitationCheckResult = { version: 2, requestId: "r2", selectedText: "Claim [@a].", notices: [], revision: null, findings: [finding] };
+
+  test("round-trips claim points and rejects malformed ones", () => {
+    expect(parseCitationCheckResult(serializeCitationCheckResult(result))).toEqual(result);
+    const bad = { ...finding, points: [{ text: "x", checkable: true, attributed: true, verdict: "probably" }] };
+    expect(parseCitationCheckResult(serializeCitationCheckResult({ ...result, findings: [bad as never] }))).toBeNull();
+    expect(parseCitationCheckResult(serializeCitationCheckResult({ ...result, version: 3 as never }))).toBeNull();
+    expect(verdictLabel({ verdict: "not-checkable", basis: "none" })).toBe("확인 대상 아님");
+  });
+
+  test("a finding keeps its key across runs, and its fingerprint changes with what the author saw", () => {
+    const variant = (change: Partial<CitationCheckFinding>): CitationCheckFinding => ({ ...finding, ...change });
+    expect(citationFindingKey(finding)).toBe(citationFindingKey(variant({ verdict: "supported" })));
+    expect(citationFindingKey(finding)).not.toBe(citationFindingKey(variant({ blockId: "p2" })));
+    const print = citationFindingFingerprint(finding);
+    expect(citationFindingFingerprint(variant({ reason: "reworded", quotes: [] }))).toBe(print);
+    expect(citationFindingFingerprint(variant({ verdict: "partial" }))).not.toBe(print);
+    expect(citationFindingFingerprint(variant({ basis: "abstract" }))).not.toBe(print);
+    expect(citationFindingFingerprint(variant({ points: [{ ...finding.points![0], verdict: "supported" }, finding.points![1]] }))).not.toBe(print);
   });
 });

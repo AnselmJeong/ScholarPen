@@ -68,7 +68,8 @@ test("stages the revision once and opens the PDF at a quoted page", async () => 
   expect(onApply).toHaveBeenCalledWith("req-1", result.revision!);
   expect(isDisabled(button("변경 추적으로 표시됨"))).toBe(true);
   await act(async () => button("p. 7").click());
-  expect(opened).toEqual([{ relativePath: "resources/articles/tu.pdf", page: 7 }]);
+  // The quoted passage is highlighted in the PDF.
+  expect(opened).toEqual([{ relativePath: "resources/articles/tu.pdf", page: 7, highlights: ["boost placebo analgesia in healthy participants"] }]);
 });
 
 test("reports a failed revision without marking it applied", async () => {
@@ -76,4 +77,30 @@ test("reports a failed revision without marking it applied", async () => {
   await act(async () => button("개선안을 문서에 변경 추적으로 표시").click());
   expect(container.querySelector("[role=alert]")?.textContent).toBe("선택 영역이 변경되었습니다.");
   expect(isDisabled(button("개선안을 문서에 변경 추적으로 표시"))).toBe(false);
+});
+
+test("shows each claim with its own verdict and evidence, and sets aside works with nothing to check", async () => {
+  const claimed: CitationCheckResult = {
+    ...result, version: 2,
+    findings: [
+      { ...base, coverage: "whole", quotes: [{ text: "Mice slept less.", page: 3, tag: "4.1" }], points: [
+        { text: "Sleep loss impairs memory", checkable: true, attributed: true, verdict: "supported", evidence: [{ text: "Memory fell.", page: 3, tag: "4.2" }] },
+        { text: "In patients", checkable: true, attributed: true, verdict: "overclaim", evidence: [{ text: "Mice slept less.", page: 3, tag: "4.1" }] },
+        { text: "A landmark study", checkable: false, attributed: true },
+      ] },
+      { ...base, citekey: "review2018", verdict: "not-checkable", basis: "none", pdfRelpath: null, issue: null, suggestion: null, quotes: [], reason: "Nothing to check.",
+        points: [{ text: "A long tradition", checkable: false, attributed: true }] },
+    ],
+  };
+  const opened: unknown[] = [];
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  await act(async () => root!.render(<CitationCheckResults result={claimed} onOpenProjectSource={reference => opened.push(reference)} />));
+  const text = container.textContent ?? "";
+  expect(text).toContain("원문 PDF 전체");
+  expect(text).toContain("확인 대상 아님 1");
+  expect([...container.querySelectorAll("[data-claim-verdict]")].map(item => item.getAttribute("data-claim-verdict"))).toEqual(["supported", "overclaim", "skipped", "skipped"]);
+  expect(text).toContain("원문으로 확인할 수 있는 내용이 아님");
+  expect(text).toContain("[4.1]");
+  await act(async () => button("In patients").click());
+  expect(opened).toEqual([{ relativePath: "resources/articles/tu.pdf", page: 3, highlights: ["Mice slept less."] }]);
 });

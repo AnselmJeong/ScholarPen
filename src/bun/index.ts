@@ -30,6 +30,8 @@ import { getAgentThreadStore } from "./agent/thread-store";
 import { getProjectSourceIndex, isProjectSourceDigestPath } from "./project-sources";
 import { getCitationSourceIndex, isCitationSourcePdfPath } from "./citation-check/source-index";
 import { citationPdfCoverage } from "./citation-check/coverage";
+import { CitationAudits } from "./citation-check/audit";
+import { defaultCitationCheckDeps } from "./citation-check/checker";
 import { openOllamaChatCompletion, pipeResponseText } from "./ollama/openai-proxy";
 import type { BibliographyValidationProgress } from "../shared/rpc-types";
 import type { ScholarRPC } from "../shared/scholar-rpc";
@@ -110,6 +112,17 @@ async function completeWithSettings(messages: Parameters<typeof completeAgentMod
 // Project-wide writing support: glossary, manuscript map and consistency check.
 const projectWriting = new ProjectWriting(collabRegistry, {
   complete: (messages, signal, maxTokens) => completeWithSettings(messages, signal, maxTokens),
+});
+
+// Whole-document citation audits (Citations tab), with the sidebar agent's model.
+const citationAudits = new CitationAudits({
+  checker: async () => {
+    const settings = await fileSystem.getSettings();
+    return {
+      deps: defaultCitationCheckDeps(settings),
+      model: { provider: settings.sidebarAgentProvider, model: settings.sidebarAgentModel },
+    };
+  },
 });
 
 // The AI co-author: a Bun-side peer that answers comment threads with edits…
@@ -600,6 +613,10 @@ async function main() {
         updateManuscriptMap: ({ projectPath }) => projectWriting.updateMap(projectPath),
         getConsistencyReport: ({ projectPath }) => projectWriting.consistencyView(projectPath),
         runConsistencyCheck: ({ projectPath }) => projectWriting.runConsistency(projectPath),
+        citationAuditView: ({ projectPath, document }) => citationAudits.view(projectPath, document),
+        citationAuditRun: ({ projectPath, document, citekeys }) => citationAudits.run(projectPath, document, citekeys),
+        citationAuditMarkReviewed: ({ projectPath, document, key, fingerprint }) =>
+          citationAudits.markReviewed(projectPath, document, key, fingerprint),
         collabDraftSection: ({ docKey, blockId }) => {
           enqueueDraft(collabAgent, docKey, blockId, completeWithSettings);
         },

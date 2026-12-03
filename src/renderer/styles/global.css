@@ -332,6 +332,9 @@ body {
 ::highlight(scholar-find-current) { background-color: rgba(251, 146, 60, 0.80); color: inherit; }
 .dark ::highlight(scholar-find) { background-color: rgba(253, 224, 71, 0.30); }
 .dark ::highlight(scholar-find-current) { background-color: rgba(251, 146, 60, 0.55); }
+/* Citation-check evidence in a PDF: the sentences a verdict rests on. */
+::highlight(scholar-evidence) { background-color: rgba(99, 102, 241, 0.28); color: inherit; }
+.dark ::highlight(scholar-evidence) { background-color: rgba(129, 140, 248, 0.35); }
 
 /* Include nested paragraphs/lists in the same Note surface. */
 .bn-editor .bn-block:has(> .bn-block-content[data-content-type="note"], > .bn-react-node-view-renderer > .bn-block-content[data-content-type="note"]) {

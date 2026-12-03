@@ -7,6 +7,7 @@ import { rpc } from "../../rpc";
 import type { FileNode } from "../../../shared/rpc-types";
 import { TextFindPanel } from "./TextFindPanel";
 import { useTextFind } from "../../hooks/useTextFind";
+import { useEvidenceHighlight } from "../../hooks/useEvidenceHighlight";
 
 // Worker MUST be configured in the same module as <Document> / <Page>
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -44,6 +45,8 @@ export function PdfViewer({ file, isActive = true }: PdfViewerProps) {
   // refreshKey changes on page render to re-run find over the new text layer
   const [textLayerKey, setTextLayerKey] = useState(0);
   const find = useTextFind(containerRef, textLayerKey, isActive && findOpen);
+  // Citation-check evidence opened from a result card, painted on every page render.
+  useEvidenceHighlight(containerRef, file.highlights, textLayerKey, isActive);
 
   // Load PDF binary via RPC → Blob URL
   useEffect(() => {

@@ -14,6 +14,7 @@ import type { ReferenceDocument } from "./project-references";
 import type { Glossary } from "./glossary";
 import type { ManuscriptMapView } from "./manuscript-map";
 import type { ConsistencyView } from "./consistency-report";
+import type { CitationAuditView } from "./citation-audit";
 import type { CollabOpenParams, CollabOpenResult, CollabUpdateMessage } from "./collab/protocol";
 import type { AgentActivityMessage } from "./collab/agent-types";
 import type { AssistantEditRequest, AssistantEditResult } from "./agent-document-edit";
@@ -246,6 +247,12 @@ type BunRequests = RPCSchema<{
     updateManuscriptMap: { params: { projectPath: string }; response: ManuscriptMapView };
     getConsistencyReport: { params: { projectPath: string }; response: ConsistencyView };
     runConsistencyCheck: { params: { projectPath: string }; response: ConsistencyView };
+    // Whole-document citation audit (Citations tab); `document` is relative to documents/
+    citationAuditView: { params: { projectPath: string; document: string }; response: CitationAuditView };
+    /** All citations, or again only the given works' citations. */
+    citationAuditRun: { params: { projectPath: string; document: string; citekeys?: string[] }; response: CitationAuditView };
+    /** `fingerprint` null clears the mark. */
+    citationAuditMarkReviewed: { params: { projectPath: string; document: string; key: string; fingerprint: string | null }; response: CitationAuditView };
   };
   messages: {
     aiChunk: { content: string };

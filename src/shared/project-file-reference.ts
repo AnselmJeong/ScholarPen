@@ -4,6 +4,8 @@ export const PROJECT_FILE_REFERENCE_PATH = "/project-file";
 export interface ProjectFileReference {
   relativePath: string;
   page?: number;
+  /** Passages to highlight when the file is a PDF (not carried in reference links). */
+  highlights?: string[];
 }
 
 export function normalizeProjectRelativePath(value: string): string | null {

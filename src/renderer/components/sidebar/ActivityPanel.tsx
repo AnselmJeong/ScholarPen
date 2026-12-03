@@ -384,9 +384,9 @@ function SmallButton({ icon, label, onClick }: { icon: React.ReactNode; label: s
   return <Button size="sm" variant="ghost" icon={icon} label={label} onClick={onClick} />;
 }
 
-export type RightPanelTab = "activity" | "history" | "assistant" | "project" | "revision";
+export type RightPanelTab = "activity" | "history" | "assistant" | "project" | "citations" | "revision";
 
-const TAB_LABEL: Record<RightPanelTab, string> = { revision: "심사 답변", activity: "Activity", history: "History", project: "Project", assistant: "Assistant" };
+const TAB_LABEL: Record<RightPanelTab, string> = { revision: "심사 답변", activity: "Activity", history: "History", project: "Project", citations: "Citations", assistant: "Assistant" };
 
 export function ActivityPanelHeader({ tab, onTab, onClose, revisionAvailable = false }: {
   revisionAvailable?: boolean;
@@ -394,7 +394,7 @@ export function ActivityPanelHeader({ tab, onTab, onClose, revisionAvailable = f
   onTab: (tab: RightPanelTab) => void;
   onClose: () => void;
 }) {
-  const tabs = [...(revisionAvailable ? ["revision" as const] : []), "activity", "history", "project", "assistant"] as const;
+  const tabs = [...(revisionAvailable ? ["revision" as const] : []), "activity", "history", "project", "citations", "assistant"] as const;
   return (
     <div className="workbench-panel-header flex h-9 flex-shrink-0 items-end gap-1 border-b border-sidebar-border pl-1 pr-1.5">
       <div className="min-w-0 flex-1">

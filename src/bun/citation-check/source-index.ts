@@ -25,10 +25,14 @@ interface PdfRow {
   dois_json: string;
   head_squash: string;
   name_squash: string;
+  mtime_ms: number;
+  size_bytes: number;
 }
 
 export interface PdfPassage {
   id: number;
+  /** Zero-based position of the passage in its PDF; sentence tags are built from it. */
+  ordinal: number;
   page: number;
   kind: PdfChunkKind;
   content: string;
@@ -40,7 +44,12 @@ export interface PdfLink {
   status: PdfStatus;
   /** How the PDF was matched to the bibliography entry. */
   method: "doi+title" | "title" | "doi";
+  /** Changes when the file changes: keys cached judgments made from its text. */
+  signature: string;
 }
+
+// Cached claim extractions and judgments are kept this long after their last use.
+const MODEL_CACHE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 export interface CachedAbstract {
   abstract: string | null;
@@ -73,6 +82,7 @@ export class CitationSourceIndex {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastError: string | undefined;
   private progress = { done: 0, total: 0 };
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     readonly projectPath: string,
@@ -130,6 +140,8 @@ export class CitationSourceIndex {
       retracted INTEGER NOT NULL DEFAULT 0,
       fetched_at INTEGER NOT NULL
     )`);
+    db.run("CREATE TABLE IF NOT EXISTS model_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, used_at INTEGER NOT NULL)");
+    db.query("DELETE FROM model_cache WHERE used_at < ?").run(Date.now() - MODEL_CACHE_TTL_MS);
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | null;
     if (version?.value !== SCHEMA_VERSION) {
       db.run("DELETE FROM pdf_chunks");
@@ -165,6 +177,12 @@ export class CitationSourceIndex {
 
   get isScanning(): boolean {
     return this.scanning !== null;
+  }
+
+  /** Called after a scan that indexed, re-indexed or forgot a PDF. Returns the unsubscribe. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   private async listPdfs(): Promise<string[]> {
@@ -209,6 +227,11 @@ export class CitationSourceIndex {
         await new Promise(resolve => setTimeout(resolve, 5));
       }
       this.lastError = undefined;
+      if (changed.length || removed.length) {
+        for (const listener of this.listeners) {
+          try { listener(); } catch (error) { console.warn("[CitationSources] change listener failed:", error); }
+        }
+      }
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
       throw error;
@@ -282,7 +305,7 @@ export class CitationSourceIndex {
    */
   async linkEntries(entries: readonly BibtexEntry[], only?: ReadonlySet<string>): Promise<Map<string, PdfLink>> {
     const db = await this.ready();
-    const pdfs = (db.query("SELECT id, relpath, status, dois_json, head_squash, name_squash FROM pdfs").all() as PdfRow[])
+    const pdfs = (db.query("SELECT id, relpath, status, dois_json, head_squash, name_squash, mtime_ms, size_bytes FROM pdfs").all() as PdfRow[])
       .map(row => ({ ...row, dois: JSON.parse(row.dois_json) as string[] }));
     const prepared = entries.map(entry => ({
       entry, doi: cleanDoi(entry.fields.doi ?? ""), title: titleKey(entry), words: titleWords(entry),
@@ -315,6 +338,7 @@ export class CitationSourceIndex {
         links.set(item.entry.citekey, {
           pdfId: pdf.id, relpath: pdf.relpath, status: pdf.status,
           method: own === 3 ? "doi+title" : own === 2 ? "title" : "doi",
+          signature: `${pdf.relpath}:${pdf.size_bytes}:${pdf.mtime_ms}`,
         });
         break;
       }
@@ -325,7 +349,14 @@ export class CitationSourceIndex {
   /** Title, authors and abstract: the start of page 1. */
   async lead(pdfId: number): Promise<PdfPassage[]> {
     const db = await this.ready();
-    return db.query("SELECT id, page, kind, content FROM pdf_chunks WHERE pdf_id = ? AND kind = 'lead' ORDER BY ordinal LIMIT 2")
+    return db.query("SELECT id, ordinal, page, kind, content FROM pdf_chunks WHERE pdf_id = ? AND kind = 'lead' ORDER BY ordinal LIMIT 2")
+      .all(pdfId) as PdfPassage[];
+  }
+
+  /** The whole paper without its bibliography, in reading order. */
+  async passages(pdfId: number): Promise<PdfPassage[]> {
+    const db = await this.ready();
+    return db.query("SELECT id, ordinal, page, kind, content FROM pdf_chunks WHERE pdf_id = ? AND kind != 'refs' ORDER BY ordinal")
       .all(pdfId) as PdfPassage[];
   }
 
@@ -334,11 +365,25 @@ export class CitationSourceIndex {
     const db = await this.ready();
     const match = ftsQueryFor(queries);
     if (!match) return [];
-    const rows = db.query(`SELECT c.id, c.page, c.kind, c.content
+    const rows = db.query(`SELECT c.id, c.ordinal, c.page, c.kind, c.content
       FROM pdf_chunks_fts JOIN pdf_chunks c ON c.id = pdf_chunks_fts.rowid
       WHERE pdf_chunks_fts MATCH ? AND c.pdf_id = ? AND c.kind = 'body'
       ORDER BY bm25(pdf_chunks_fts) LIMIT ?`).all(match, pdfId, limit + exclude.size + 2) as PdfPassage[];
     return rows.filter(row => !exclude.has(row.id)).slice(0, limit);
+  }
+
+  /** A claim extraction or judgment made before, keyed by everything it depended on. */
+  async cached<T>(key: string): Promise<T | undefined> {
+    const db = await this.ready();
+    const row = db.query("SELECT value FROM model_cache WHERE key = ?").get(key) as { value: string } | null;
+    if (!row) return undefined;
+    db.query("UPDATE model_cache SET used_at = ? WHERE key = ?").run(Date.now(), key);
+    try { return JSON.parse(row.value) as T; } catch { return undefined; }
+  }
+
+  async remember(key: string, value: unknown): Promise<void> {
+    const db = await this.ready();
+    db.query("INSERT OR REPLACE INTO model_cache (key, value, used_at) VALUES (?, ?, ?)").run(key, JSON.stringify(value), Date.now());
   }
 
   async cachedAbstract(key: string): Promise<CachedAbstract | undefined> {

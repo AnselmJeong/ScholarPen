@@ -42,8 +42,9 @@ export function referenceScore(text: string): number {
   return REFERENCE_PATTERNS.reduce((sum, pattern) => sum + (text.match(pattern)?.length ?? 0), 0);
 }
 
-function sentences(text: string): string[] {
-  const parts = text.split(/(?<=[.!?。])\s+/);
+/** Sentences of extracted text; passages are built from them and tagged by them. */
+export function splitSentences(text: string): string[] {
+  const parts = text.split(/(?<=[.!?。])\s+/).filter(part => part.trim());
   return parts.flatMap(part => {
     if (part.length <= MAX_SENTENCE_CHARS) return [part];
     const pieces: string[] = [];
@@ -83,7 +84,7 @@ export function chunkPdfPages(pages: readonly ExtractedPdfPage[]): PdfChunk[] {
       length = buffer[0]?.length ?? 0;
       fresh = 0;
     };
-    for (const sentence of sentences(text)) {
+    for (const sentence of splitSentences(text)) {
       // The bibliography starts at a "References" heading in the back half of the paper.
       if (!inReferences && page.pageNumber > Math.max(1, total * 0.4) && REFERENCES_HEADING.test(sentence)) {
         const at = sentence.search(REFERENCES_HEADING);
