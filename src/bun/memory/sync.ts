@@ -39,6 +39,17 @@ export class ProjectMemorySync {
     this.timers.set(path, timer);
   }
 
+  /** Stops syncing a project folder and waits for a sync already under way, before the folder is renamed or deleted. */
+  async stop(path: string) {
+    const timer = this.timers.get(path);
+    if (timer) {
+      clearTimeout(timer);
+      this.timers.delete(path);
+      ++this.generation;
+    }
+    await this.running.get(path)?.catch(() => undefined);
+  }
+
   sync(path: string): Promise<void> {
     const previous = this.running.get(path);
     if (previous) return previous;

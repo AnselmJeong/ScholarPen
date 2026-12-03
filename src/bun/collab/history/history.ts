@@ -362,6 +362,8 @@ export class DocumentHistory {
 export class CollabHistory {
   private readonly docs = new Map<string, DocumentHistory>();
   private readonly unsubscribe: Array<() => unknown>;
+  /** Histories of closed documents still writing their last checkpoint. */
+  private readonly closing = new Set<Promise<unknown>>();
 
   constructor(registry: CollabRegistry, private readonly storage: HistoryStorage, private readonly deps: HistoryDeps = {}) {
     for (const session of registry.list()) this.attach(session);
@@ -370,7 +372,9 @@ export class CollabHistory {
       registry.onSessionClosed((session) => {
         const history = this.docs.get(session.docKey);
         this.docs.delete(session.docKey);
-        void history?.close();
+        if (!history) return;
+        const closing = history.close().catch(() => undefined).finally(() => this.closing.delete(closing));
+        this.closing.add(closing);
       }),
     ];
   }
@@ -395,6 +399,11 @@ export class CollabHistory {
 
   async flush() {
     await Promise.all([...this.docs.values()].map((history) => history.flush()));
+  }
+
+  /** Waits until closed documents have written their last checkpoint. */
+  async idle() {
+    await Promise.all([...this.closing]);
   }
 
   async dispose() {

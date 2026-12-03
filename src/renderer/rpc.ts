@@ -73,6 +73,8 @@ const strictRpcMethods = new Set([
   "selectFigure",
   "readFigure",
   "createProject",
+  "renameProject",
+  "trashProject",
   "openProject",
   "openProjectByPath",
   "saveDocument",
@@ -262,25 +264,54 @@ export function onBibliographyValidationProgress(
   };
 }
 
-function browserDemoMock(method: string): unknown {
+/** The sample projects of the browser design preview; renaming or trashing one changes this list. */
+const demoProjects: ProjectInfo[] = [
+  { name: "demo-paper", path: "/demo-paper", files: [], lastModified: Date.now() },
+  { name: "grant-proposal", path: "/grant-proposal", files: [], lastModified: Date.now() - 86_400_000 },
+];
+
+const isDemoPreview = () => typeof location !== "undefined" && new URLSearchParams(location.search).has("demo");
+
+function browserDemoMock(method: string, params?: unknown): unknown {
   const now = Date.now();
+  const args = (params ?? {}) as { projectPath?: string; newName?: string };
   const file = (name: string, path: string, kind: FileNode["kind"]): FileNode => ({ name, path, kind, isDirectory: false, lastModified: now });
   const folder = (name: string, path: string, children: FileNode[]): FileNode => ({ name, path, kind: "folder", isDirectory: true, children, lastModified: now });
   const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text, styles: {} }] });
   const heading = (text: string, level: number) => ({ type: "heading", props: { level }, content: [{ type: "text", text, styles: {} }] });
   switch (method) {
     case "listProjects":
-      return [{ name: "demo-paper", path: "/demo-paper", files: [], lastModified: now }];
-    case "listProjectFiles":
+      return demoProjects.map(project => ({ ...project }));
+    case "openProjectByPath": {
+      const project = demoProjects.find(candidate => candidate.path === args.projectPath);
+      if (!project) throw new Error("This sample project no longer exists.");
+      return { ...project };
+    }
+    case "renameProject": {
+      const project = demoProjects.find(candidate => candidate.path === args.projectPath);
+      const name = args.newName?.trim();
+      if (!project || !name) throw new Error("Enter a project name.");
+      if (demoProjects.some(candidate => candidate !== project && candidate.name === name)) throw new Error(`A folder named "${name}" already exists next to this project.`);
+      Object.assign(project, { name, path: `/${name}` });
+      return { ...project };
+    }
+    case "trashProject": {
+      const index = demoProjects.findIndex(candidate => candidate.path === args.projectPath);
+      if (index >= 0) demoProjects.splice(index, 1);
+      return null;
+    }
+    case "listProjectFiles": {
+      const root = args.projectPath ?? "/demo-paper";
       return [
-        folder("documents", "/demo-paper/documents", [
-          file("introduction.scholarpen.json", "/demo-paper/documents/introduction.scholarpen.json", "document"),
-          file("methods.scholarpen.json", "/demo-paper/documents/methods.scholarpen.json", "document"),
+        folder("documents", `${root}/documents`, [
+          file("introduction.scholarpen.json", `${root}/documents/introduction.scholarpen.json`, "document"),
+          file("methods.scholarpen.json", `${root}/documents/methods.scholarpen.json`, "document"),
         ]),
-        folder("drafts", "/demo-paper/drafts", [file("outline.md", "/demo-paper/drafts/outline.md", "note")]),
-        folder("resources", "/demo-paper/resources", [file("smith2021sleep.pdf", "/demo-paper/resources/smith2021sleep.pdf", "pdf")]),
-        folder("exports", "/demo-paper/exports", [file("references.bib", "/demo-paper/exports/references.bib", "reference")]),
+        folder("drafts", `${root}/drafts`, [file("outline.md", `${root}/drafts/outline.md`, "note")]),
+        folder("resources", `${root}/resources`, [file("smith2021sleep.pdf", `${root}/resources/smith2021sleep.pdf`, "pdf")]),
+        folder("exports", `${root}/exports`, [file("references.bib", `${root}/exports/references.bib`, "reference")]),
       ];
+    }
     case "loadDocument":
     case "loadManuscript":
       return [
@@ -467,8 +498,8 @@ function mockRpc(method: string, _args: unknown[]): unknown {
   };
   // Browser-only design preview (`?demo`): one sample project and manuscript,
   // so the editor surfaces can be reviewed without the desktop app.
-  if (typeof location !== "undefined" && new URLSearchParams(location.search).has("demo")) {
-    const demo = browserDemoMock(method);
+  if (isDemoPreview()) {
+    const demo = browserDemoMock(method, _args[0]);
     if (demo !== undefined) return demo;
   }
   if (method === "collabOpen") {
@@ -492,6 +523,10 @@ async function call<T>(method: string, params?: unknown): Promise<T> {
     return result as T;
   } catch (err) {
     if (strictRpcMethods.has(method)) {
+      // The browser design preview answers a few desktop-only calls with its sample projects.
+      if (!electrobun?.rpc && isDemoPreview() && ["openProjectByPath", "renameProject", "trashProject"].includes(method)) {
+        return browserDemoMock(method, params) as T;
+      }
       console.error(`[RPC] Electrobun RPC failed for ${method}:`, err);
       throw err;
     }
@@ -554,6 +589,8 @@ export const rpc = {
   listProjects: () => call<ProjectInfo[]>("listProjects"),
   openProject: (name: string) => call<ProjectInfo>("openProject", { name }),
   createProject: (name: string) => call<ProjectInfo>("createProject", { name }),
+  renameProject: (projectPath: string, newName: string) => call<ProjectInfo>("renameProject", { projectPath, newName }),
+  trashProject: (projectPath: string) => call<void>("trashProject", { projectPath }),
   // ── Document CRUD ─────────────────────────────────────
   saveDocument: (projectPath: string, filename: string, content: unknown, collab?: boolean) =>
     call<void>("saveDocument", { projectPath, filename, content, collab }),

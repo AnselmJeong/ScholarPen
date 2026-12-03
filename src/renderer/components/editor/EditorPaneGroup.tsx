@@ -1,7 +1,7 @@
 import { snapshotActiveDocument } from "@shared/active-document-context";
 import type { ActiveDocumentContext } from "@shared/rpc-types";
 import type { DocumentFindRequest } from "../../utils/editor-text-find";
-import { documentRelativeFilename, editingProject } from "../../utils/document-tree";
+import { documentRelativeFilename, editingProject, isUnderPath } from "../../utils/document-tree";
 import React, {
   useState,
   useRef,
@@ -45,8 +45,14 @@ export interface EditorPaneGroupHandle {
   openFileBeside: (file: FileNode) => void;
   saveActiveEditor: () => void;
   prepareReview: () => Promise<void>;
-  prepareFileDeletion: (filePath: string) => Promise<() => void>;
-  closeFileByPath: (filePath: string) => void;
+  /**
+   * Before a file, a folder or a whole project is renamed or deleted: saves the
+   * open documents under that path when `save` is set, then stops their editors
+   * from saving again. Returns how to resume them if the move fails.
+   */
+  releaseFiles: (path: string, options: { save: boolean }) => Promise<() => void>;
+  /** Closes every tab of a file under a path (the file itself, a folder or a project) and returns those files. */
+  closeFilesUnder: (path: string) => FileNode[];
   getDocumentSnapshot: (filePath: string) => unknown[] | null;
   /** The mounted editor of an open document, or null when it is not open. */
   getDocumentEditor: (filePath: string) => BlockNoteEditor<any, any, any> | null;
@@ -325,28 +331,43 @@ export const EditorPaneGroup = forwardRef<EditorPaneGroupHandle, EditorPaneGroup
         return true;
       },
 
-      async prepareFileDeletion(filePath: string) {
-        const tabs = [...leftPaneRef.current.tabs, ...(rightPaneRef.current?.tabs ?? [])];
-        const resumes = await Promise.all(tabs.filter(tab => tab.file.path === filePath).map(async tab => {
+      async releaseFiles(path: string, { save }: { save: boolean }) {
+        const tabs = [...leftPaneRef.current.tabs, ...(rightPaneRef.current?.tabs ?? [])]
+          .filter(tab => isUnderPath(path, tab.file.path));
+        if (save) {
+          await Promise.all(tabs.map(tab => {
+            const saveViewer = saveHandlerMapRef.current.get(tab.id);
+            if (saveViewer) return Promise.resolve(saveViewer());
+            return Promise.resolve((editorMapRef.current.get(tab.id) as any)?.__scholarpenSaveNow?.());
+          }));
+        }
+        const resumes = await Promise.all(tabs.map(async tab => {
           const editor = editorMapRef.current.get(tab.id);
           return (editor as any)?.__scholarpenPrepareDelete?.() as Promise<(() => void) | undefined>;
         }));
         return () => resumes.forEach(resume => resume?.());
       },
 
-      closeFileByPath(filePath: string) {
+      closeFilesUnder(path: string) {
+        const closing = (tab: EditorTab) => isUnderPath(path, tab.file.path);
+        const closedFiles = new Map<string, FileNode>();
+        for (const tab of [...leftPaneRef.current.tabs, ...(rightPaneRef.current?.tabs ?? [])]) {
+          if (closing(tab)) closedFiles.set(tab.file.path, tab.file);
+        }
         const closeFrom = (pane: PaneState): PaneState => {
-          const idx = pane.tabs.findIndex((t) => t.file.path === filePath);
-          if (idx === -1) return pane;
-          saveHandlerMapRef.current.delete(pane.tabs[idx].id);
-          editorMapRef.current.delete(pane.tabs[idx].id);
-          scrollPositionMapRef.current.delete(pane.tabs[idx].id);
-          const newTabs = pane.tabs.filter((_, i) => i !== idx);
-          const newActiveId =
-            pane.activeTabId === pane.tabs[idx].id
-              ? (newTabs[idx] ?? newTabs[idx - 1])?.id ?? null
-              : pane.activeTabId;
-          return { tabs: newTabs, activeTabId: newActiveId };
+          const closed = pane.tabs.filter(closing);
+          if (closed.length === 0) return pane;
+          for (const tab of closed) {
+            saveHandlerMapRef.current.delete(tab.id);
+            editorMapRef.current.delete(tab.id);
+            scrollPositionMapRef.current.delete(tab.id);
+          }
+          const tabs = pane.tabs.filter(tab => !closing(tab));
+          if (tabs.some(tab => tab.id === pane.activeTabId)) return { tabs, activeTabId: pane.activeTabId };
+          // The tab that took the active one's place, else the one before it.
+          const at = pane.tabs.findIndex(tab => tab.id === pane.activeTabId);
+          const next = pane.tabs.slice(at + 1).find(tab => !closing(tab)) ?? pane.tabs.slice(0, Math.max(at, 0)).reverse().find(tab => !closing(tab));
+          return { tabs, activeTabId: next?.id ?? null };
         };
 
         setLeftPane((p) => closeFrom(p));
@@ -356,9 +377,10 @@ export const EditorPaneGroup = forwardRef<EditorPaneGroupHandle, EditorPaneGroup
           return updated.tabs.length === 0 ? null : updated;
         });
         setFocusedPane((f) => {
-          if (f === "right" && (rightPaneRef.current?.tabs ?? []).filter(t => t.file.path !== filePath).length === 0) return "left";
+          if (f === "right" && (rightPaneRef.current?.tabs ?? []).filter(t => !closing(t)).length === 0) return "left";
           return f;
         });
+        return [...closedFiles.values()];
       },
     }), [saveActiveEditorNow]);
 

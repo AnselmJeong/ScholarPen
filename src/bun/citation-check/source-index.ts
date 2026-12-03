@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
-import { mkdir, readdir, stat } from "fs/promises";
+import { readdir, stat } from "fs/promises";
 import { basename, join, sep } from "path";
 import type { BibtexEntry } from "../../shared/bibtex-utils";
 import type { CitationSourcesStatus } from "../../shared/rpc-types";
 import { extractPdfPages, type ExtractedPdf } from "../project-sources/pdf-extractor";
 import { chunkPdfPages, cleanDoi, detectDois, ftsQueryFor, squash, type PdfChunkKind } from "./pdf-text";
+import { projectDbDir } from "../fs/project-db";
 
 /** Bump when chunking changes so every PDF is extracted again. */
 const SCHEMA_VERSION = "1";
@@ -83,6 +84,7 @@ export class CitationSourceIndex {
   private lastError: string | undefined;
   private progress = { done: 0, total: 0 };
   private readonly listeners = new Set<() => void>();
+  private closed = false;
 
   constructor(
     readonly projectPath: string,
@@ -91,12 +93,13 @@ export class CitationSourceIndex {
 
   /** Opens the database once, even when several callers ask at the same time. */
   private ready(): Promise<Database> {
+    if (this.closed) return Promise.reject(new Error("This project was closed."));
     this.db ??= this.open().catch(error => { this.db = null; throw error; });
     return this.db;
   }
 
   private async open(): Promise<Database> {
-    await mkdir(join(this.projectPath, "db"), { recursive: true });
+    await projectDbDir(this.projectPath);
     const db = new Database(join(this.projectPath, "db", "citation-sources.sqlite"));
     db.run("PRAGMA journal_mode = WAL");
     db.run("PRAGMA foreign_keys = ON");
@@ -153,6 +156,7 @@ export class CitationSourceIndex {
 
   /** Debounced background scan, for file-watcher events. */
   scheduleScan(delayMs = 2_000): void {
+    if (this.closed) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -170,9 +174,20 @@ export class CitationSourceIndex {
       do {
         this.rescanRequested = false;
         await this.scanOnce();
-      } while (this.rescanRequested);
+      } while (this.rescanRequested && !this.closed);
     })().finally(() => { this.scanning = null; });
     return this.scanning;
+  }
+
+  /** Stops scanning and closes the database, before the project folder is renamed or deleted. */
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    await this.scanning?.catch(() => undefined);
+    const db = await this.db?.catch(() => null);
+    this.db = null;
+    db?.close();
   }
 
   get isScanning(): boolean {
@@ -221,6 +236,7 @@ export class CitationSourceIndex {
       for (const row of removed) this.remove(db, row.id);
       this.progress = { done: 0, total: changed.length };
       for (const file of changed) {
+        if (this.closed) break;
         await this.indexPdf(db, file);
         this.progress.done += 1;
         // Give RPC traffic a turn between files.
@@ -412,6 +428,17 @@ export function getCitationSourceIndex(projectPath: string): CitationSourceIndex
     indexes.set(projectPath, index);
   }
   return index;
+}
+
+/** Closes and forgets the index of a project folder (and of folders inside it). */
+export async function releaseCitationSourceIndex(projectPath: string): Promise<void> {
+  const closing: Promise<void>[] = [];
+  for (const [path, index] of indexes) {
+    if (path !== projectPath && !path.startsWith(`${projectPath}/`)) continue;
+    indexes.delete(path);
+    closing.push(index.close());
+  }
+  await Promise.all(closing);
 }
 
 /** PDFs anywhere under resources/ are cited sources. */

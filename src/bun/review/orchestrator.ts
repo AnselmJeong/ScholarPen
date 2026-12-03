@@ -25,6 +25,8 @@ export class ReviewEngine {
   liveOutput(id: string) { return this.output.get(id); }
   /** Whether a run of this session is going on in this process. */
   isActive(id: string) { return this.active.has(id); }
+  /** Whether any session of this project is running in this process. */
+  get busy() { return this.active.size > 0; }
   private active = new Map<string, { controller: AbortController; promise: Promise<void>; stop: "paused" | "cancelled" | null }>();
   constructor(readonly store: SessionStore, readonly providers: ReviewProviders) {}
   async create(value: unknown) { const input = parseInput(value); if (input.projectPath !== this.store.project) throw new Error("Project scope mismatch"); return this.store.create(input); }

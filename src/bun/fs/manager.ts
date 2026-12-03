@@ -1,6 +1,6 @@
 import { requireExtension } from "../extensions/runtime";
 import { isReviewStoragePath } from "../review/workspace";
-import { realpath, chmod, mkdir, readdir, readFile, writeFile, stat, unlink, rename, rm } from "fs/promises";
+import { realpath, chmod, mkdir, readdir, readFile, writeFile, stat, lstat, unlink, rename, rm } from "fs/promises";
 import { join, extname, basename, dirname, resolve, relative, isAbsolute } from "path";
 import { homedir } from "os";
 import { createHash, randomUUID } from "crypto";
@@ -22,6 +22,7 @@ import { linkSelectedFigure, readLinkedFigure } from "./figure-files";
 import { bundleExportImages } from "./export-image-bundle";
 import { exportRevisionFile } from './revision-export';
 import { projectMemory } from "../memory/hindsight";
+import { moveToTrash } from "./trash";
 
 // SCHOLARPEN_HOME points a development build at a scratch settings/projects root.
 const SCHOLARPEN_BASE = process.env.SCHOLARPEN_HOME || join(homedir(), "ScholarPen");
@@ -190,6 +191,17 @@ function isProjectDirectoryCandidate(name: string): boolean {
   return true;
 }
 
+/** The folder name a project is renamed to: any name Finder accepts that the project list still shows. */
+export function projectFolderName(input: string): string {
+  const name = input.normalize("NFC").trim();
+  if (!name) throw new Error("Enter a project name.");
+  if (/[/\\:\u0000-\u001f\u007f]/.test(name)) throw new Error("A project name cannot contain /, \\, : or control characters.");
+  if (name.startsWith(".")) throw new Error("A project name cannot start with a dot.");
+  if (APP_SUPPORT_DIRS.has(name)) throw new Error(`"${name}" is a ScholarPen folder name.`);
+  if (Buffer.byteLength(name, "utf8") > 255) throw new Error("This project name is too long.");
+  return name;
+}
+
 const QUARTO_INDEX_RELATIVE_PATH = "exports/index.qmd";
 
 const PROJECT_SKELETON_DIRECTORIES = [
@@ -234,6 +246,8 @@ class FileSystemManager {
   }
   private allowedProjectPaths = new Set<string>();
   private referenceIndex = new ProjectReferenceIndex();
+  /** Moves a path to the Trash; tests replace it so they never touch the real Trash. */
+  trash: typeof moveToTrash = moveToTrash;
 
   private markProjectPath(projectPath: string): string {
     const resolved = resolve(projectPath);
@@ -444,6 +458,68 @@ class FileSystemManager {
     };
   }
 
+  /**
+   * A project folder the author may rename or move to the Trash: one listed
+   * in the projects root, or one they opened from elsewhere. Never the root
+   * itself, a folder inside a project, a revision copy, or a folder that
+   * holds the projects root.
+   */
+  private async assertManageableProject(projectPath: string): Promise<string> {
+    const resolved = resolve(projectPath);
+    const rootDir = resolve(await this.getProjectsRootDir());
+    const rel = relative(rootDir, resolved);
+    const insideRoot = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    // Inside the projects root only the listed top-level folders are projects; elsewhere only folders the author opened.
+    const known = insideRoot
+      ? dirname(resolved) === rootDir && isProjectDirectoryCandidate(basename(resolved))
+      : this.allowedProjectPaths.has(resolved);
+    if (!known) throw new Error("This folder is not a ScholarPen project.");
+    if (resolved === rootDir || rootDir.startsWith(`${resolved}/`) || resolved === resolve(homedir()) || dirname(resolved) === resolved) {
+      throw new Error("This folder holds your projects and cannot be renamed or deleted here.");
+    }
+    if (basename(dirname(resolved)) === "revisions" || isReviewStoragePath(resolved)) throw new Error("A revision copy is managed from Review & Revision.");
+    const info = await stat(resolved).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") throw new Error("This project folder no longer exists.");
+      throw error;
+    });
+    if (!info.isDirectory()) throw new Error("This project folder no longer exists.");
+    return resolved;
+  }
+
+  /** Forgets access granted to a project folder and everything under it. */
+  private forgetProjectPath(projectPath: string) {
+    for (const path of this.allowedProjectPaths) {
+      if (path === projectPath || path.startsWith(`${projectPath}/`)) this.allowedProjectPaths.delete(path);
+    }
+  }
+
+  /** Renames a project folder in place. Everything the project keeps (documents, history, memory identity) lives inside it and moves along. */
+  async renameProject(projectPath: string, newName: string): Promise<ProjectInfo> {
+    const from = await this.assertManageableProject(projectPath);
+    const name = projectFolderName(newName);
+    const to = join(dirname(from), name);
+    if (to !== from) {
+      const existing = await realpath(to).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      // On a case-insensitive volume "paper" → "Paper" finds the project itself.
+      if (existing !== null && existing !== await realpath(from)) throw new Error(`A folder named "${name}" already exists next to this project.`);
+      await rename(from, to);
+      this.forgetProjectPath(from);
+    }
+    const project = this.markProjectPath(to);
+    const info = await stat(project);
+    return { name, path: project, files: this.buildFileList(project), lastModified: info.mtimeMs };
+  }
+
+  /** Moves a project folder to the macOS Trash, from where the author can put it back. */
+  async trashProject(projectPath: string): Promise<void> {
+    const path = await this.assertManageableProject(projectPath);
+    await this.trash(path, path, { fallbackDir: null });
+    this.forgetProjectPath(path);
+  }
+
   // ── Document CRUD ───────────────────────────────────────────
   /** The canonical path of a project the user opened or that lives under the projects root. */
   async resolveProjectPath(projectPath: string): Promise<string> {
@@ -502,40 +578,39 @@ class FileSystemManager {
     return join(projectPath, ".scholarpen", "history", filename);
   }
 
-  /** Moves (or deletes, when newPath is null) the Y.Doc state that belongs to a document file. */
-  private async moveCollabState(oldPath: string, newPath: string | null) {
+  /**
+   * Moves (or deletes, when newPath is null) the Y.Doc state and version
+   * history that belong to a document file, or to every document in a folder
+   * under documents/.
+   */
+  private async moveCollabState(oldPath: string, newPath: string | null, isDirectory = false) {
     const marker = "/documents/";
     const at = oldPath.lastIndexOf(marker);
-    if (at < 0 || !oldPath.endsWith(".scholarpen.json")) return;
+    if (at < 0 || (!isDirectory && !oldPath.endsWith(".scholarpen.json"))) return;
     const projectPath = oldPath.slice(0, at);
-    const collabDir = join(projectPath, ".scholarpen", "collab");
-    const from = join(collabDir, `${oldPath.slice(at + marker.length)}.ydoc`);
-    for (const suffix of ["", ".meta.json"]) {
+    const oldRel = oldPath.slice(at + marker.length);
+    const newRel = newPath && newPath.startsWith(projectPath + marker) ? newPath.slice(at + marker.length) : null;
+    const state = join(projectPath, ".scholarpen");
+    // A document keeps its Y.Doc in collab/<doc>.ydoc (+ .meta.json); a folder of documents, a folder of them.
+    const moves: Array<[string, string | null]> = isDirectory
+      ? [[join(state, "collab", oldRel), newRel && join(state, "collab", newRel)]]
+      : ["", ".meta.json"].map((suffix): [string, string | null] => [
+        join(state, "collab", `${oldRel}.ydoc${suffix}`),
+        newRel && join(state, "collab", `${newRel}.ydoc${suffix}`),
+      ]);
+    // The version history follows its document; a deleted document takes its history with it.
+    moves.push([join(state, "history", oldRel), newRel && join(state, "history", newRel)]);
+    for (const [from, to] of moves) {
       try {
-        if (newPath && newPath.startsWith(projectPath + marker)) {
-          const to = join(collabDir, `${newPath.slice(at + marker.length)}.ydoc`);
+        if (to) {
           await mkdir(dirname(to), { recursive: true });
-          await rename(from + suffix, to + suffix);
+          await rename(from, to);
         } else {
-          await unlink(from + suffix);
+          await rm(from, { recursive: true, force: true });
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[collab] state move failed", error);
       }
-    }
-    // The version history follows its document; a deleted document takes its history with it.
-    const historyDir = join(projectPath, ".scholarpen", "history");
-    const historyFrom = join(historyDir, oldPath.slice(at + marker.length));
-    try {
-      if (newPath && newPath.startsWith(projectPath + marker)) {
-        const historyTo = join(historyDir, newPath.slice(at + marker.length));
-        await mkdir(dirname(historyTo), { recursive: true });
-        await rename(historyFrom, historyTo);
-      } else {
-        await rm(historyFrom, { recursive: true, force: true });
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[collab] history move failed", error);
     }
   }
 
@@ -725,28 +800,36 @@ class FileSystemManager {
     const dir = dirname(filePath);
     const oldBasename = basename(filePath);
 
-    // Preserve extension if newName doesn't already include it
-    let finalName = newName;
-    if (oldBasename.endsWith(".scholarpen.json")) {
-      if (!newName.endsWith(".scholarpen.json")) {
-        finalName = `${newName}.scholarpen.json`;
-      }
-    } else {
-      const oldExt = extname(oldBasename);
-      if (oldExt && !newName.endsWith(oldExt)) {
-        finalName = `${newName}${oldExt}`;
-      }
-    }
+    const isDirectory = (await lstat(filePath)).isDirectory();
+
+    // Preserve the extension if the new name doesn't already include it; a folder keeps the name as typed.
+    let finalName = newName.trim();
+    const keepSuffix = isDirectory ? "" : oldBasename.endsWith(".scholarpen.json") ? ".scholarpen.json" : extname(oldBasename);
+    if (keepSuffix && !finalName.endsWith(keepSuffix)) finalName = `${finalName}${keepSuffix}`;
 
     finalName = this.safeFilename(finalName);
     const newPath = await this.assertProjectFilePath(join(dir, finalName));
+    if (newPath === filePath) return newPath;
+    const existing = await realpath(newPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    // rename() would silently replace a file (or an empty folder) of that name; a case-only rename finds the item itself.
+    if (existing !== null && existing !== await realpath(filePath)) throw new Error(`"${finalName}" already exists in this folder.`);
     await rename(filePath, newPath);
-    await this.moveCollabState(filePath, newPath);
+    await this.moveCollabState(filePath, newPath, isDirectory);
     return newPath;
   }
 
+  /** Deletes a file. A folder goes to the Trash with everything in it, so it can be put back. */
   async deleteFile(filePath: string): Promise<void> {
     filePath = await this.assertProjectFilePath(filePath);
+    const info = await lstat(filePath);
+    if (info.isDirectory()) {
+      await this.trash(filePath, filePath, { fallbackDir: null });
+      await this.moveCollabState(filePath, null, true);
+      return;
+    }
     await unlink(filePath);
     await this.moveCollabState(filePath, null);
   }

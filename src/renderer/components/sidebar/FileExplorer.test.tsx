@@ -18,9 +18,10 @@ const exported = mock((_files: FileNode[]) => {});
 async function mount() {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   await act(async () => root!.render(<FileExplorer projects={[]} activeProject={{ name: "project", path: "/project", files: [], lastModified: 0 }}
-    onProjectChange={() => {}} onCreateProject={async () => {}} fileTree={[native, md, qmd]} activeFile={md}
+    onProjectChange={async () => {}} onCreateProject={async () => {}} onRenameProject={async (project) => project}
+    onTrashProject={async () => {}} fileTree={[native, md, qmd]} activeFile={md}
     onFileSelect={() => {}} onOpenSettings={() => {}} onRefreshTree={refresh} onExportDocuments={exported}
-    onFindReplaceDocuments={() => {}} onImportFile={imported} onFileRenamed={() => {}} onDeleteFile={deleted} />));
+    onFindReplaceDocuments={() => {}} onImportFile={imported} onRenameFile={async (node) => node.path} onDeleteFile={deleted} />));
 }
 async function click(label: string) {
   const button = [...document.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === label || button.textContent?.trim() === label);

@@ -115,6 +115,9 @@ my-paper/
     └── references.bib           # Canonical BibTeX file
 ```
 
+- **Managing projects** (project menu → "Manage projects…", `ManageProjectsDialog.tsx`; RPC `renameProject` / `trashProject`): a project folder is renamed in place or moved to the macOS Trash (`fs/trash.ts`, never deleted). Only folders directly under the projects root, or ones opened before, qualify. Before the folder moves, `releaseProject` in `bun/index.ts` closes its tabs' collab sessions and history, refuses while an AI job, project job, citation audit or review runs, and stops the watcher, Hindsight sync and the SQLite indexes (`db/`). Nothing per project may recreate a moved folder: `fs/project-db.ts` makes `db/` without `recursive`. Chat threads follow a renamed folder (`AgentThreadStore` adopts rows with an old `project_path`). The renderer closes the project's tabs first and opens them again under the new path.
+- Explorer folders go to the Trash with their documents' collab state and history; renaming a folder or an open document moves that state and reopens its tabs at the new path. A rename never replaces an existing item.
+
 ## Quarto export
 
 - `.qmd` export (`renderer/blocks/markdown-serializer.ts`) gives each chapter exactly one H1: an existing H1, else a heading the document opens with (promoted to H1), else the filename-derived title.

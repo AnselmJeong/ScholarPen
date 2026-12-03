@@ -27,6 +27,15 @@ export class ProjectJobs {
     return this.status(projectPath, kind);
   }
 
+  /** Whether a job of a project folder (or of a folder inside it) is running. */
+  busy(projectPath: string): boolean {
+    for (const [key, job] of this.jobs) {
+      const path = key.slice(0, key.lastIndexOf("::"));
+      if (job.state === "running" && (path === projectPath || path.startsWith(`${projectPath}/`))) return true;
+    }
+    return false;
+  }
+
   dispose() {
     for (const job of this.jobs.values()) job.controller?.abort();
   }

@@ -39,6 +39,12 @@ export function collectSearchDocumentNodes(nodes: FileNode[], projectPath: strin
   });
 }
 
+/** Whether `filePath` is `path` itself or lies inside the folder at `path`. */
+export function isUnderPath(path: string, filePath: string): boolean {
+  const root = path.replace(/\/+$/, "");
+  return root !== "" && (filePath === root || filePath.startsWith(`${root}/`));
+}
+
 export function documentRelativeFilename(projectPath: string, filePath: string): string {
   return filePath.slice(`${projectPath.replace(/\/$/, "")}/documents/`.length);
 }

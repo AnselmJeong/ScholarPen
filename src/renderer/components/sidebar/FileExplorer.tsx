@@ -15,6 +15,7 @@ import {
   Settings,
   HelpCircle,
   FolderOpen as FolderOpenIcon,
+  FolderCog,
   PenLine,
   Pencil,
   Trash2,
@@ -38,6 +39,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { cn } from "@/lib/utils";
 import { rpc } from "../../rpc";
 import type { ProjectInfo, FileNode } from "@shared/rpc-types";
+import { ManageProjectsDialog } from "./ManageProjectsDialog";
 import {
   collectSelectableFiles, isImportableFile, isSelectableFile,
   selectablePathsWithin, toggleFileSelection, runFileBatch,
@@ -48,8 +50,10 @@ import {
 interface FileExplorerProps {
   projects: ProjectInfo[];
   activeProject: ProjectInfo | null;
-  onProjectChange: (project: ProjectInfo) => void;
+  onProjectChange: (project: ProjectInfo) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
+  onRenameProject: (project: ProjectInfo, newName: string) => Promise<ProjectInfo>;
+  onTrashProject: (project: ProjectInfo) => Promise<void>;
   fileTree: FileNode[];
   activeFile: FileNode | null;
   onFileSelect: (file: FileNode) => void;
@@ -58,7 +62,8 @@ interface FileExplorerProps {
   onExportDocuments: (documents: FileNode[]) => void;
   onFindReplaceDocuments: () => void;
   onImportFile: (filePath: string, openDocument?: boolean) => Promise<void>;
-  onFileRenamed: (newPath: string, newName: string) => void;
+  /** Renames a file or folder and returns its new path. */
+  onRenameFile: (node: FileNode, newName: string) => Promise<string>;
   onDeleteFile: (filePath: string) => Promise<void>;
 }
 
@@ -329,6 +334,8 @@ export function FileExplorer({
   activeProject,
   onProjectChange,
   onCreateProject,
+  onRenameProject,
+  onTrashProject,
   fileTree,
   activeFile,
   onFileSelect,
@@ -337,12 +344,15 @@ export function FileExplorer({
   onExportDocuments,
   onFindReplaceDocuments,
   onImportFile,
-  onFileRenamed,
+  onRenameFile,
   onDeleteFile,
 }: FileExplorerProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [newProjectDialogOpen, setNewProjectDialogOpen] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
+  const [manageProjectsOpen, setManageProjectsOpen] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [newDocDialogOpen, setNewDocDialogOpen] = useState(false);
   const [newDocName, setNewDocName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -365,6 +375,7 @@ export function FileExplorer({
     setSelectionMode(false);
     setSelectedPaths(new Set());
     setBatchResult(null);
+    setRenameError(null);
     setDeleteConfirmOpen(false);
   }, [activeProject?.path]);
 
@@ -423,16 +434,22 @@ export function FileExplorer({
     }
   }, [newDocName, activeProject, creating, onRefreshTree, onFileSelect]);
 
+  /** Opens a project; the app asks Bun to open it, which can fail (a moved folder, review storage). */
+  const openProject = useCallback(async (project: ProjectInfo) => {
+    setProjectError(null);
+    try {
+      await onProjectChange(project);
+    } catch (err) {
+      console.error("Failed to open project:", err);
+      setProjectError(`Could not open ${project.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [onProjectChange]);
+
   const handleOpenFolder = useCallback(async () => {
     const folderPath = await rpc.openFolderDialog();
     if (!folderPath) return;
-    try {
-      const project = await rpc.openProjectByPath(folderPath);
-      onProjectChange(project);
-    } catch (err) {
-      console.error("Failed to open project from folder:", err);
-    }
-  }, [onProjectChange]);
+    await openProject({ name: folderPath.slice(folderPath.lastIndexOf("/") + 1), path: folderPath, files: [], lastModified: Date.now() });
+  }, [openProject]);
 
   // ── Context menu actions ─────────────────────────────────
 
@@ -442,14 +459,16 @@ export function FileExplorer({
 
   const handleRenameSubmit = useCallback(async (node: FileNode, newName: string) => {
     setRenamingNode(null);
+    setRenameError(null);
     try {
-      const newPath = await rpc.renameFile(node.path, newName);
-      await onRefreshTree();
-      onFileRenamed(newPath, newName);
+      await onRenameFile(node, newName);
     } catch (err) {
       console.error("Rename failed:", err);
+      setRenameError(`Could not rename ${node.name}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      await onRefreshTree();
     }
-  }, [onRefreshTree, onFileRenamed]);
+  }, [onRefreshTree, onRenameFile]);
 
   const handleDelete = useCallback((node: FileNode) => {
     setDeleteTargets([node]);
@@ -568,10 +587,11 @@ export function FileExplorer({
                   label: p.name,
                   icon: Folder,
                   endContent: activeProject?.path === p.path ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden="true" /> : undefined,
-                  onClick: () => onProjectChange(p),
+                  onClick: () => void openProject(p),
                 })),
               }, { type: "divider" as const }] : []),
               { label: "Open folder...", icon: FolderOpenIcon, onClick: () => void handleOpenFolder() },
+              { label: "Manage projects...", icon: FolderCog, onClick: () => setManageProjectsOpen(true) },
             ]}
             renderTrigger={(trigger) => (
               <button {...trigger} type="button" aria-label={`Project: ${activeProject?.name ?? "No project"}`}
@@ -598,6 +618,7 @@ export function FileExplorer({
               icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               onClick={() => { setNewProjectName(""); setNewProjectDialogOpen(true); }} />
           </div>
+          {projectError && <p role="alert" className="mt-2 text-xs text-destructive break-words">{projectError}</p>}
         </div>
 
 
@@ -716,9 +737,13 @@ export function FileExplorer({
           <p>{batchResult.action} {batchResult.result.succeeded.length} file(s).</p>
           {batchResult.result.failed.map(({ file, error }) => <p key={file.path} className="mt-1 text-destructive break-words">{file.name}: {error}</p>)}
         </div>}
+        {renameError && <p role="alert" className="px-3 pb-2 text-xs text-destructive break-words">{renameError}</p>}
         {/* bottom padding */}
         <div className="py-2" />
       </div>
+
+      <ManageProjectsDialog isOpen={manageProjectsOpen} onOpenChange={setManageProjectsOpen}
+        projects={projects} activeProject={activeProject} onRename={onRenameProject} onTrash={onTrashProject} />
 
       {/* New Project Dialog */}
       <AppDialog isOpen={newProjectDialogOpen} onOpenChange={setNewProjectDialogOpen} title="New Project" width={400} purpose="form"
@@ -746,8 +771,10 @@ export function FileExplorer({
       </AppDialog>
 
       {/* Delete Confirm Dialog */}
-      <AppDialog isOpen={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen} title={`Delete ${deleteTargets.length} file(s)`} width={420}
-        subtitle="Delete these files? This cannot be undone."
+      <AppDialog isOpen={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen} title={`Delete ${deleteTargets.length} item(s)`} width={420}
+        subtitle={deleteTargets.some(target => target.isDirectory)
+          ? "Folders go to the Trash with everything in them. Files are deleted and cannot be restored."
+          : "Delete these files? This cannot be undone."}
         footer={<>
           <AstryxButton label="Cancel" variant="secondary" onClick={() => setDeleteConfirmOpen(false)} />
           <AstryxButton label="Delete" variant="destructive" onClick={confirmDelete} />

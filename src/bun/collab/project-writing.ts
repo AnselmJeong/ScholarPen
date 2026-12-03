@@ -34,6 +34,8 @@ export class ProjectWriting {
   }
 
   dispose() { this.jobs.dispose(); }
+  /** Whether the manuscript map or consistency check of a project is being built. */
+  busy(projectPath: string) { return this.jobs.busy(projectPath); }
 
   private async project(projectPath: string) {
     if (this.deps.resolveProject) return this.deps.resolveProject(projectPath);

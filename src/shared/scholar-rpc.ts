@@ -94,6 +94,10 @@ type BunRequests = RPCSchema<{
     openProject: { params: { name: string }; response: ProjectInfo };
     openProjectByPath: { params: { projectPath: string }; response: ProjectInfo };
     createProject: { params: { name: string }; response: ProjectInfo };
+    /** Renames a project folder; every document of it must be closed first. */
+    renameProject: { params: { projectPath: string; newName: string }; response: ProjectInfo };
+    /** Moves a project folder to the macOS Trash; every document of it must be closed first. */
+    trashProject: { params: { projectPath: string }; response: void };
     getProjectMemoryStatus: { params: { projectPath: string }; response: ProjectMemoryStatus };
     getAuthorLearning: { params: { projectPath: string }; response: AuthorLearningView };
     dismissAuthorPreference: { params: { projectPath: string; id: string }; response: AuthorLearningView };

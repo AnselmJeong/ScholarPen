@@ -1,8 +1,8 @@
-import { mkdir } from "fs/promises";
 import { join } from "path";
 import { Database } from "bun:sqlite";
 import { supersededDetectionMessages } from "../../shared/ai-detection";
 import type { AgentThread, AgentThreadMessage, AgentThreadWithMessages, LLMProvider } from "../../shared/rpc-types";
+import { projectDbDir } from "../fs/project-db";
 
 type ThreadRow = {
   id: string;
@@ -81,13 +81,20 @@ export class AgentThreadStore {
 
   async ready(): Promise<this> {
     if (this.db) return this;
-    const dbDir = join(this.projectPath, "db");
-    await mkdir(dbDir, { recursive: true });
+    const dbDir = await projectDbDir(this.projectPath);
     this.db = new Database(join(dbDir, "scholarpen.sqlite"));
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
     this.initSchema();
+    // The database lives inside the project, so every thread in it is this project's,
+    // even when the folder was renamed or moved since the thread was written.
+    this.db.query("UPDATE ai_threads SET project_path = ? WHERE project_path <> ?").run(this.projectPath, this.projectPath);
     return this;
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = null;
   }
 
   private get database(): Database {
@@ -237,4 +244,13 @@ export async function getAgentThreadStore(projectPath: string): Promise<AgentThr
     stores.set(projectPath, store);
   }
   return store.ready();
+}
+
+/** Closes and forgets the thread store of a project folder (and of folders inside it). */
+export function releaseAgentThreadStore(projectPath: string): void {
+  for (const [path, store] of stores) {
+    if (path !== projectPath && !path.startsWith(`${projectPath}/`)) continue;
+    stores.delete(path);
+    store.close();
+  }
 }

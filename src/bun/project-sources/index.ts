@@ -1,11 +1,12 @@
 import { createHash } from "crypto";
-import { mkdir, readdir, readFile, realpath, stat } from "fs/promises";
+import { readdir, readFile, realpath, stat } from "fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { Database } from "bun:sqlite";
 import type { ProjectSourcesStatus } from "../../shared/rpc-types";
 import { buildProjectFileReference, normalizeProjectRelativePath } from "../../shared/project-file-reference";
 import { parseDigest, type ParsedDigest } from "./digest-parser";
 import { extractPdfPages, type ExtractedPdfPage } from "./pdf-extractor";
+import { projectDbDir } from "../fs/project-db";
 
 const SCAN_CACHE_MS = 5_000;
 const SEARCH_LIMIT = 6;
@@ -239,13 +240,14 @@ export class ProjectSourceIndex {
   private lastScanAt = 0;
   private syncPromise: Promise<void> | null = null;
   private lastError: string | undefined;
+  private closed = false;
 
   constructor(private readonly projectPath: string) {}
 
   private async ready(): Promise<void> {
+    if (this.closed) throw new Error("This project was closed.");
     if (this.db) return;
-    const dbDirectory = join(this.projectPath, "db");
-    await mkdir(dbDirectory, { recursive: true });
+    const dbDirectory = await projectDbDir(this.projectPath);
     this.db = new Database(join(dbDirectory, "scholarpen.sqlite"));
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA foreign_keys = ON");
@@ -321,6 +323,14 @@ export class ProjectSourceIndex {
 
   markDirty(): void {
     this.dirty = true;
+  }
+
+  /** Waits for indexing and closes the database, before the project folder is renamed or deleted. */
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.syncPromise?.catch(() => undefined);
+    this.db?.close();
+    this.db = null;
   }
 
   async ensureFresh(force = false): Promise<void> {
@@ -559,6 +569,17 @@ export function getProjectSourceIndex(projectPath: string): ProjectSourceIndex {
     stores.set(projectPath, store);
   }
   return store;
+}
+
+/** Closes and forgets the source index of a project folder (and of folders inside it). */
+export async function releaseProjectSourceIndex(projectPath: string): Promise<void> {
+  const closing: Promise<void>[] = [];
+  for (const [path, store] of stores) {
+    if (path !== projectPath && !path.startsWith(`${projectPath}/`)) continue;
+    stores.delete(path);
+    closing.push(store.close());
+  }
+  await Promise.all(closing);
 }
 
 export function isProjectSourceDigestPath(projectPath: string, filePath: string): boolean {

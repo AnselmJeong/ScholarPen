@@ -5,7 +5,7 @@ import { initializeExtensions, shutdownExtensions } from "./extensions/runtime";
 import { createLegacyExtensionHandlers } from "./extensions/catalog.generated";
 import { editReviewResponse, openLetterDocument, placeManuscriptProposals, responseSyncStatus, ResponseSyncScheduler, stageManuscriptProposals, syncReviewResponses } from "./review/manuscript-proposals";
 import { linkReviewRegistry } from "./review/decision-sources";
-import { reviewEngine, reviewView, decideFigure, importFigure, reviewFigurePreview, reviewManuscript, reviewRevisionContext, reviewSaveRevisionResponse, exportReviewResponses } from "./review/service";
+import { releaseReviewEngines, reviewEngine, reviewView, decideFigure, importFigure, reviewFigurePreview, reviewManuscript, reviewRevisionContext, reviewSaveRevisionResponse, exportReviewResponses } from "./review/service";
 import { deleteReviewSession } from "./review/delete-session";
 import { claudeClient } from "./claude/client";
 import * as Y from "yjs";
@@ -13,7 +13,8 @@ import { toBase64 } from "lib0/buffer";
 import { ProjectReviewSettingsStore, applyProjectReviewSettings } from "./collab/project-review-settings";
 import Electrobun, { BrowserView, BrowserWindow, ApplicationMenu, Utils, Updater } from "electrobun/bun";
 import { watch, type FSWatcher } from "fs";
-import { join } from "path";
+import { join, resolve } from "path";
+import { realpath } from "fs/promises";
 import packageJson from "../../package.json";
 import { ollamaClient } from "./ollama/client";
 import { BIBLIOGRAPHY_RELATIVE_PATH, fileSystem } from "./fs/manager";
@@ -26,9 +27,9 @@ import { composeWritingContext, styleContext } from "./ai/context-composer";
 import { createExtensionServices } from "./extensions/services";
 import { listProviderModels } from "./agent/providers";
 import { codexClient } from "./codex/client";
-import { getAgentThreadStore } from "./agent/thread-store";
-import { getProjectSourceIndex, isProjectSourceDigestPath } from "./project-sources";
-import { getCitationSourceIndex, isCitationSourcePdfPath } from "./citation-check/source-index";
+import { getAgentThreadStore, releaseAgentThreadStore } from "./agent/thread-store";
+import { getProjectSourceIndex, isProjectSourceDigestPath, releaseProjectSourceIndex } from "./project-sources";
+import { getCitationSourceIndex, isCitationSourcePdfPath, releaseCitationSourceIndex } from "./citation-check/source-index";
 import { citationPdfCoverage } from "./citation-check/coverage";
 import { CitationAudits } from "./citation-check/audit";
 import { defaultCitationCheckDeps } from "./citation-check/checker";
@@ -200,6 +201,7 @@ function openValidatedExternalUrl(url: string): void {
 
 // File watcher state — tracks external changes to project files
 let activeProjectWatcher: FSWatcher | null = null;
+let watchedProjectPath: string | null = null;
 const recentlySavedFiles = new Set<string>(); // suppress reload for own saves
 const internallyUpdatingProjects = new Set<string>();
 
@@ -210,6 +212,7 @@ function watchProjectDir(projectPath: string) {
   getCitationSourceIndex(projectPath).scheduleScan(3_000);
   activeProjectWatcher?.close();
   activeProjectWatcher = null;
+  watchedProjectPath = projectPath;
   try {
     activeProjectWatcher = watch(projectPath, { recursive: true }, (_event, filename) => {
       if (!filename) return;
@@ -235,6 +238,63 @@ function watchProjectDir(projectPath: string) {
     });
   } catch (err) {
     console.warn("[Watcher] Could not watch project dir:", err);
+  }
+}
+
+const isUnder = (roots: string[], path: string) => roots.some((root) => path === root || path.startsWith(`${root}/`));
+
+/**
+ * Waits for the documents under a path to close: editors close their tabs
+ * before they ask to rename or delete, and the shared Y.Doc and its history
+ * are written once the last peer leaves. A document still held by an AI job
+ * stays open, and the move is refused.
+ */
+async function releaseDocuments(roots: string[]): Promise<void> {
+  const open = () => collabRegistry.list().filter((session) =>
+    isUnder(roots, join(resolve(session.projectPath), "documents", session.filename)));
+  const deadline = Date.now() + 5_000;
+  while (open().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  const still = open();
+  if (still.length) {
+    const working = still.some((session) => collabAgent.jobs(session.docKey).some((job) => job.state === "working"));
+    throw new Error(working
+      ? "ScholarPen AI is still working on this document. Wait for it to finish or pause AI, then try again."
+      : `${still[0].filename} is still open. Close it and try again.`);
+  }
+  await collabHistory.idle();
+}
+
+/** The paths a caller may know a folder by: as given, and with symlinks resolved. */
+async function folderAliases(path: string): Promise<string[]> {
+  const resolved = resolve(path);
+  const real = await realpath(resolved).catch(() => resolved);
+  return [...new Set([resolved, real])];
+}
+
+/**
+ * Lets go of a project folder before it is renamed or moved to the Trash: none
+ * of its documents may be open, no AI, review or background job may be using it,
+ * and nothing that writes into it (file watcher, memory sync, indexes, chat
+ * history) keeps running under the old path.
+ */
+async function releaseProject(projectPath: string): Promise<void> {
+  const roots = await folderAliases(projectPath);
+  await releaseDocuments(roots);
+  if (roots.some((root) => projectWriting.busy(root) || citationAudits.busy(root))) {
+    throw new Error("A manuscript map, consistency check or citation check of this project is running. Try again when it has finished.");
+  }
+  releaseReviewEngines(roots);
+  if (watchedProjectPath && isUnder(roots, resolve(watchedProjectPath))) {
+    activeProjectWatcher?.close();
+    activeProjectWatcher = null;
+    watchedProjectPath = null;
+    authorStyleScheduler.stop();
+  }
+  for (const root of roots) {
+    await projectMemorySync.stop(root);
+    await releaseCitationSourceIndex(root);
+    await releaseProjectSourceIndex(root);
+    releaseAgentThreadStore(root);
   }
 }
 
@@ -387,6 +447,16 @@ async function main() {
           return proj;
         },
 
+        renameProject: async ({ projectPath, newName }) => {
+          await releaseProject(projectPath);
+          return fileSystem.renameProject(projectPath, newName);
+        },
+
+        trashProject: async ({ projectPath }) => {
+          await releaseProject(projectPath);
+          await fileSystem.trashProject(projectPath);
+        },
+
         createProject: async ({ name }) => {
           const proj = await fileSystem.createProject(name);
           watchProjectDir(proj.path);
@@ -457,8 +527,14 @@ async function main() {
         readBinaryFile: ({ filePath }) => fileSystem.readBinaryFile(filePath),
         selectFigure: ({ projectPath }) => fileSystem.selectFigure(projectPath),
         readFigure: ({ projectPath, sourcePath }) => fileSystem.readFigure(projectPath, sourcePath),
-        renameFile: ({ filePath, newName }) => fileSystem.renameFile(filePath, newName),
-        deleteFile: ({ filePath }) => fileSystem.deleteFile(filePath),
+        renameFile: async ({ filePath, newName }) => {
+          await releaseDocuments(await folderAliases(filePath));
+          return fileSystem.renameFile(filePath, newName);
+        },
+        deleteFile: async ({ filePath }) => {
+          await releaseDocuments(await folderAliases(filePath));
+          return fileSystem.deleteFile(filePath);
+        },
 
         getSettings: () => fileSystem.getSettings(),
 

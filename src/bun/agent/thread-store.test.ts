@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentThreadStore } from "./thread-store";
@@ -22,4 +22,23 @@ test("a new score command deletes old detection turns from saved chat but preser
     expect(reopened.getThread(threadId).messages.filter(m => m.content.includes("DetectorScope"))).toHaveLength(1);
     expect(reopened.getThread(threadId).messages.at(-1)!.content).toBe("**DetectorScope · NEW**");
   } finally { await rm(path, { recursive: true, force: true }); }
+});
+
+test("threads written before the project folder was renamed still belong to it", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "scholarpen-thread-rename-"));
+  try {
+    const before = join(parent, "paper"), after = join(parent, "sleep paper");
+    await mkdir(before);
+    const store = await new AgentThreadStore(before).ready();
+    const thread = store.createThread({ provider: "ollama", model: "test", title: "Methods" });
+    store.close();
+    await rename(before, after);
+
+    const reopened = await new AgentThreadStore(after).ready();
+    expect(reopened.listThreads().map(item => [item.id, item.projectPath])).toEqual([[thread.id, after]]);
+    reopened.close();
+    // A late call for the old path must not bring back an empty folder under the old name.
+    await expect(new AgentThreadStore(before).ready()).rejects.toThrow();
+    expect(await readdir(parent)).toEqual(["sleep paper"]);
+  } finally { await rm(parent, { recursive: true, force: true }); }
 });

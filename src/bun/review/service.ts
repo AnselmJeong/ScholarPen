@@ -33,6 +33,17 @@ export async function reviewEngine(projectPath: string) {
   }
   return engine;
 }
+/**
+ * Forgets the review engines of a project folder before it is renamed or moved
+ * to the Trash; refuses while one of its sessions is running.
+ */
+export function releaseReviewEngines(projectPaths: string[]) {
+  const matches = (key: string) => projectPaths.some(path => key === path || key.startsWith(`${path}/`));
+  for (const [key, engine] of engines) {
+    if (matches(key) && engine.busy) throw new Error("A review of this project is running. Pause it in Review & Revision first.");
+  }
+  for (const key of [...engines.keys()]) if (matches(key)) engines.delete(key);
+}
 export async function reviewView(a: ReviewAddress): Promise<ReviewView> {
   const engine = await reviewEngine(a.projectPath); const session = await engine.recover(a.sessionId);
   const result = session.rounds.find(r => r.round === session.selectedFinalRound) ?? session.rounds.at(-1);

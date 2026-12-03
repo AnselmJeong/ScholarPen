@@ -110,6 +110,9 @@ export class CitationAudits {
     return fileSystem.resolveProjectPath(projectPath);
   }
 
+  /** Whether a citation audit of a document in this project is running. */
+  busy(projectPath: string) { return this.jobs.busy(projectPath); }
+
   private kind(document: string) {
     return `citation-audit:${document}`;
   }

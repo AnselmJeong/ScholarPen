@@ -5,8 +5,10 @@ import type { FileNode, ProjectInfo } from "@shared/rpc-types";
 interface LeftSidebarProps {
   projects: ProjectInfo[];
   activeProject: ProjectInfo | null;
-  onProjectChange: (project: ProjectInfo) => void;
+  onProjectChange: (project: ProjectInfo) => Promise<void>;
   onCreateProject: (name: string) => Promise<void>;
+  onRenameProject: (project: ProjectInfo, newName: string) => Promise<ProjectInfo>;
+  onTrashProject: (project: ProjectInfo) => Promise<void>;
   fileTree: FileNode[];
   activeFile: FileNode | null;
   onFileSelect: (file: FileNode) => void;
@@ -15,7 +17,7 @@ interface LeftSidebarProps {
   onExportDocuments: (documents: FileNode[]) => void;
   onFindReplaceDocuments: () => void;
   onImportFile: (filePath: string, openDocument?: boolean) => Promise<void>;
-  onFileRenamed: (newPath: string, newName: string) => void;
+  onRenameFile: (node: FileNode, newName: string) => Promise<string>;
   onDeleteFile: (filePath: string) => Promise<void>;
 }
 

@@ -209,8 +209,44 @@ export function App() {
     }
   }, [activeProject]);
 
-  const handleProjectChange = useCallback(async (project: ProjectInfo) => {
+  // The project whose tabs are open, read by callbacks that outlive a render.
+  const activeProjectRef = useRef<ProjectInfo | null>(null);
+  useEffect(() => { activeProjectRef.current = activeProject; }, [activeProject]);
+
+  /** Saves and closes every tab under a path (a file, a folder or a project) and returns the files that were open. */
+  const closeFilesUnder = useCallback(async (path: string, save: boolean) => {
+    const group = editorGroupRef.current;
+    if (!group) return [];
+    await group.releaseFiles(path, { save });
+    return group.closeFilesUnder(path);
+  }, []);
+
+  /**
+   * Leaves the open project: its documents are saved and closed, and nothing
+   * reads it until another project opens. Returns the files that were open.
+   */
+  const leaveProject = useCallback(async (project: ProjectInfo) => {
+    const open = await closeFilesUnder(project.path, true);
+    setReviewWorkspaceOpen(false);
+    setActiveProject(null);
+    activeProjectRef.current = null;
+    setActiveFile(null);
+    setActiveDocumentFilename(null);
+    setFileTree([]);
+    setExportTargets([]);
+    setExportDialogOpen(false);
+    return open;
+  }, [closeFilesUnder]);
+
+  /** Opens a project, with the given files in tabs, else its first document. */
+  const handleProjectChange = useCallback(async (selected: ProjectInfo, reopen: FileNode[] = []) => {
+    // Bun opens the project too: its file watcher, memory sync and source indexes follow the open project.
+    const project = await rpc.openProjectByPath(selected.path);
+    const previous = activeProjectRef.current;
+    // Tabs belong to the project they were opened in.
+    if (previous && previous.path !== project.path) await closeFilesUnder(previous.path, true);
     setActiveProject(project);
+    activeProjectRef.current = project;
     setActiveFile(null);
     setActiveDocumentFilename(null);
     setExportTargets([]);
@@ -219,24 +255,53 @@ export function App() {
       const tree = await rpc.listProjectFiles(project.path);
       setFileTree(tree);
       const docsDir = tree.find(n => n.name === "documents" && n.isDirectory);
-      if (docsDir?.children?.length) {
-        const first = docsDir.children.find(c => c.kind === "document" && !c.isDirectory);
-        if (first) {
-          setActiveFile(first);
-          setActiveDocumentFilename(first.name);
-          setCurrentView("editor");
-        }
-      }
+      const first = docsDir?.children?.find(c => c.kind === "document" && !c.isDirectory);
+      const files = reopen.length ? reopen : first ? [first] : [];
+      files.forEach(file => editorGroupRef.current?.openFile(file));
+      if (files.length) setCurrentView("editor");
     } catch {
       setFileTree([]);
     }
-  }, []);
+  }, [closeFilesUnder]);
 
   const handleCreateProject = useCallback(async (name: string) => {
     const project = await rpc.createProject(name);
     setProjects(prev => [project, ...prev]);
     await handleProjectChange(project);
   }, [handleProjectChange]);
+
+  /** Renames a project folder. The open project is left first and opened again under its new name. */
+  const handleRenameProject = useCallback(async (project: ProjectInfo, newName: string) => {
+    const wasOpen = activeProjectRef.current?.path === project.path;
+    const open = wasOpen ? await leaveProject(project) : [];
+    try {
+      const renamed = await rpc.renameProject(project.path, newName);
+      if (wasOpen) {
+        // The tabs that were open come back under the project's new folder.
+        await handleProjectChange(renamed, open.map(file => ({ ...file, path: renamed.path + file.path.slice(project.path.length) })));
+      }
+      return renamed;
+    } catch (error) {
+      if (wasOpen) await handleProjectChange(project, open).catch(console.error);
+      throw error;
+    } finally {
+      refreshProjects();
+    }
+  }, [handleProjectChange, leaveProject, refreshProjects]);
+
+  /** Moves a project folder to the Trash. The open project is left first; no project is open afterwards. */
+  const handleTrashProject = useCallback(async (project: ProjectInfo) => {
+    const wasOpen = activeProjectRef.current?.path === project.path;
+    const open = wasOpen ? await leaveProject(project) : [];
+    try {
+      await rpc.trashProject(project.path);
+    } catch (error) {
+      if (wasOpen) await handleProjectChange(project, open).catch(console.error);
+      throw error;
+    } finally {
+      refreshProjects();
+    }
+  }, [handleProjectChange, leaveProject, refreshProjects]);
 
   const handleFileSelect = useCallback((file: FileNode) => {
     if (file.isDirectory) return;
@@ -454,18 +519,32 @@ export function App() {
     }
   }, [activeProject, refreshFileTree, handleFileSelect]);
 
-  const handleFileRenamed = useCallback((_newPath: string, _newName: string) => {}, []);
-
-  const handleDeleteFile = useCallback(async (filePath: string) => {
-    const resume = await editorGroupRef.current?.prepareFileDeletion(filePath);
+  /** Renames a file or folder. Its open tabs close first (their documents must be closed to move) and reopen under the new name. */
+  const handleRenameFile = useCallback(async (node: FileNode, newName: string) => {
+    const open = await closeFilesUnder(node.path, true);
+    let newPath: string;
     try {
-      await rpc.deleteFile(filePath);
-      editorGroupRef.current?.closeFileByPath(filePath);
+      newPath = await rpc.renameFile(node.path, newName);
     } catch (error) {
-      resume?.();
+      open.forEach(file => editorGroupRef.current?.openFile(file));
       throw error;
     }
-  }, []);
+    for (const file of open) {
+      const path = newPath + file.path.slice(node.path.length);
+      editorGroupRef.current?.openFile({ ...file, path, name: path.slice(path.lastIndexOf("/") + 1) });
+    }
+    return newPath;
+  }, [closeFilesUnder]);
+
+  const handleDeleteFile = useCallback(async (filePath: string) => {
+    const open = await closeFilesUnder(filePath, false);
+    try {
+      await rpc.deleteFile(filePath);
+    } catch (error) {
+      open.forEach(file => editorGroupRef.current?.openFile(file));
+      throw error;
+    }
+  }, [closeFilesUnder]);
 
   useEffect(() => {
     return onProjectUpdated((updatedPath, filePath) => {
@@ -574,6 +653,8 @@ export function App() {
             activeProject={activeProject}
             onProjectChange={handleProjectChange}
             onCreateProject={handleCreateProject}
+            onRenameProject={handleRenameProject}
+            onTrashProject={handleTrashProject}
             fileTree={fileTree}
             activeFile={activeFile}
             onFileSelect={handleFileSelect}
@@ -582,7 +663,7 @@ export function App() {
             onExportDocuments={openExportDialog}
             onFindReplaceDocuments={handleOpenProjectFindReplace}
             onImportFile={handleImportFromFile}
-            onFileRenamed={handleFileRenamed}
+            onRenameFile={handleRenameFile}
             onDeleteFile={handleDeleteFile}
           />
         </div>
