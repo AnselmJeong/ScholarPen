@@ -15,9 +15,10 @@ const imported = mock(async (_path: string, _open?: boolean) => {});
 const deleted = mock(async (_path: string) => {});
 const refresh = mock(async () => {});
 const exported = mock((_files: FileNode[]) => {});
-async function mount() {
+const project = { name: "project", path: "/project", files: [], lastModified: 0 };
+async function mount(projects: typeof project[] = []) {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
-  await act(async () => root!.render(<FileExplorer projects={[]} activeProject={{ name: "project", path: "/project", files: [], lastModified: 0 }}
+  await act(async () => root!.render(<FileExplorer projects={projects} activeProject={project}
     onProjectChange={async () => {}} onCreateProject={async () => {}} onRenameProject={async (project) => project}
     onTrashProject={async () => {}} fileTree={[native, md, qmd]} activeFile={md}
     onFileSelect={() => {}} onOpenSettings={() => {}} onRefreshTree={refresh} onExportDocuments={exported}
@@ -34,6 +35,15 @@ afterEach(async () => {
 });
 afterAll(() => {
   env.restore();
+});
+test("the icon beside the Project label opens Manage Projects without the project menu", async () => {
+  await mount([project, { ...project, name: "second", path: "/second" }]);
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  await click("Manage projects");
+  const dialog = document.querySelector("dialog[open]");
+  expect(dialog?.textContent).toContain("Manage Projects");
+  expect(dialog?.querySelector('[aria-label="Rename second"]')).not.toBeNull();
+  expect(dialog?.querySelector('[aria-label="Move second to the Trash"]')).not.toBeNull();
 });
 test("mixed selection imports only MD/QMD and leaves the native document selected for export", async () => {
   await mount();

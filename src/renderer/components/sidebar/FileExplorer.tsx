@@ -573,14 +573,23 @@ export function FileExplorer({
       <div inert={batchBusy} className="w-56 flex-shrink-0 bg-sidebar flex flex-col h-full select-none">
         {/* Project header */}
         <div className="px-3 pt-4 pb-2">
-          <p className="workbench-section-label mb-2">
-            Project
-          </p>
+          <div className="mb-1 flex items-center justify-between">
+            <p className="workbench-section-label">
+              Project
+            </p>
+            {projects.length > 0 && (
+              <AstryxButton label="Manage projects" tooltip="Rename or remove projects" variant="ghost" size="sm" isIconOnly
+                icon={<FolderCog className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => setManageProjectsOpen(true)} />
+            )}
+          </div>
+          {/* The actions come first: a long project list scrolls and would hide them. */}
           <DropdownMenu
             menuWidth={220}
             menuMaxHeight={420}
             items={[
-              ...(projects.length > 0 ? [{
+              { label: "Open folder...", icon: FolderOpenIcon, onClick: () => void handleOpenFolder() },
+              { label: "Manage projects...", icon: FolderCog, onClick: () => setManageProjectsOpen(true) },
+              ...(projects.length > 0 ? [{ type: "divider" as const }, {
                 type: "section" as const,
                 title: "Projects",
                 items: projects.map((p) => ({
@@ -589,9 +598,7 @@ export function FileExplorer({
                   endContent: activeProject?.path === p.path ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden="true" /> : undefined,
                   onClick: () => void openProject(p),
                 })),
-              }, { type: "divider" as const }] : []),
-              { label: "Open folder...", icon: FolderOpenIcon, onClick: () => void handleOpenFolder() },
-              { label: "Manage projects...", icon: FolderCog, onClick: () => setManageProjectsOpen(true) },
+              }] : []),
             ]}
             renderTrigger={(trigger) => (
               <button {...trigger} type="button" aria-label={`Project: ${activeProject?.name ?? "No project"}`}
