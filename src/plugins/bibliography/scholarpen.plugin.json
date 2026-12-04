@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "scholarpen.bibliography",
   "name": "Bibliography",
-  "description": "정규 참고문헌 편집, DOI 검색과 검증",
+  "description": "정규 참고문헌 편집, DOI·ISBN 검색과 검증",
   "version": "1.0.0",
   "apiVersion": "0.1.0",
   "dataSchemaVersion": 1,
@@ -199,6 +199,22 @@
           "type": "object",
           "properties": {
             "doi": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "id": "scholarpen.bibliography.resolveISBN",
+        "title": "resolveISBN",
+        "legacyMethod": "resolveISBN",
+        "input": {
+          "type": "object",
+          "properties": {
+            "isbn": {
               "type": "string"
             }
           }

@@ -6,7 +6,7 @@ const themeAwareSurfaces = [
   "./blocks/figure-block.tsx",
   "./blocks/inline-math.tsx",
   "./blocks/math-block.tsx",
-  "./components/editor/DOIInputDialog.tsx",
+  "./components/editor/CitationLookupDialog.tsx",
   "./components/editor/EditorPaneGroup.tsx",
   "./components/editor/PaneToggle.tsx",
 ] as const;

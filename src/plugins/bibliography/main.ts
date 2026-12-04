@@ -11,7 +11,7 @@ import manifest from "./scholarpen.plugin.json";
 /** Bundled entry point with module-specific host services. */
 export function createPlugin(services: ExtensionServices["scholarpen.bibliography"]): BundledPlugin {
     const { fileSystem, recentlySavedFiles, internallyUpdatingProjects, sendProjectUpdated, sendBibliographyValidationProgress } = services;
-    const handlers: Pick<CommandHandlers, "saveBibtex" | "saveBibtexRaw" | "saveBibtexValidated" | "loadBibtex" | "mergeBibtex" | "proposeBibliographyRepair" | "applyBibliographyRepair" | "deduplicateBibliography" | "validateAndCleanBibliography" | "resolveDOI" | "searchCitations"> = {
+    const handlers: Pick<CommandHandlers, "saveBibtex" | "saveBibtexRaw" | "saveBibtexValidated" | "loadBibtex" | "mergeBibtex" | "proposeBibliographyRepair" | "applyBibliographyRepair" | "deduplicateBibliography" | "validateAndCleanBibliography" | "resolveDOI" | "resolveISBN" | "searchCitations"> = {
         saveBibtex: async ({ projectPath, bibtex }) => {
             // Suppress file watcher to avoid triggering a document reload
             recentlySavedFiles.add(BIBLIOGRAPHY_RELATIVE_PATH);
@@ -128,6 +128,7 @@ export function createPlugin(services: ExtensionServices["scholarpen.bibliograph
             }
         },
         resolveDOI: ({ doi }) => citationClient.resolveDOI(doi),
+        resolveISBN: ({ isbn }) => citationClient.resolveISBN(isbn),
         searchCitations: async ({ query }) => {
             const settings = await fileSystem.getSettings();
             return citationClient.searchOpenAlex(query, 10, settings.openAlexApiKey || undefined);

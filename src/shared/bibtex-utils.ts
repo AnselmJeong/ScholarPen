@@ -1,4 +1,5 @@
 import { isQuartoReference } from "./quarto-references";
+import { bibtexIsbns, normalizeIsbn } from "./isbn";
 
 export interface BibtexEntry {
   entryType: string;
@@ -413,7 +414,15 @@ export function buildDoiCitationInsertionPlan(
     };
   }
 
-  const usedCitekeys = new Set(existing.entries.map((entry) => entry.citekey.toLocaleLowerCase()));
+  return appendWithUniqueCitekey(bibtex, existing.entries, candidate);
+}
+
+function appendWithUniqueCitekey(
+  bibtex: string,
+  existingEntries: BibtexEntry[],
+  candidate: BibtexEntry,
+): DoiCitationInsertionPlan {
+  const usedCitekeys = new Set(existingEntries.map((entry) => entry.citekey.toLocaleLowerCase()));
   let citekey = candidate.citekey;
   if (usedCitekeys.has(citekey.toLocaleLowerCase())) {
     let suffix = "a";
@@ -428,6 +437,63 @@ export function buildDoiCitationInsertionPlan(
     citekey,
     changed: true,
   };
+}
+
+/** Entry types for a part of a book: they carry the whole book's ISBN but are not the book. */
+const BOOK_PART_ENTRY_TYPES = new Set([
+  "article", "inbook", "incollection", "inproceedings", "inreference",
+  "bookinbook", "suppbook", "suppcollection", "conference",
+]);
+
+/**
+ * Merge one ISBN-resolved book into a bibliography. A whole-book entry that
+ * already carries the ISBN (as ISBN-10 or ISBN-13) is cited as it is; an
+ * entry with the book's DOI, or a whole-book entry with the same title, first
+ * author and year and no ISBN, gets the ISBN added; otherwise the book is
+ * appended under a citekey no other entry uses.
+ */
+export function buildIsbnCitationInsertionPlan(
+  bibtex: string,
+  resolvedBibtex: string,
+  expectedIsbn: string,
+): DoiCitationInsertionPlan {
+  const isbn = normalizeIsbn(expectedIsbn);
+  if (!isbn) throw new Error("Resolved book is missing a valid ISBN.");
+
+  const resolved = parseBibtexEntries(resolvedBibtex);
+  if (resolved.issues.length > 0 || resolved.entries.length !== 1) {
+    throw new Error("ISBN lookup did not return exactly one valid BibTeX entry.");
+  }
+  const candidate = resolved.entries[0];
+  if (!bibtexIsbns(candidate.fields.isbn).includes(isbn)) {
+    throw new Error("Resolved BibTeX entry does not contain the requested ISBN.");
+  }
+
+  const existing = parseBibtexEntries(bibtex);
+  if (existing.issues.length > 0) {
+    throw new Error(formatFirstParseIssue("Existing BibTeX cannot be updated", existing.issues));
+  }
+  const wholeBooks = existing.entries.filter(
+    (entry) => !BOOK_PART_ENTRY_TYPES.has(entry.entryType.toLowerCase()),
+  );
+  const isbnMatch = wholeBooks.find((entry) => bibtexIsbns(entry.fields.isbn).includes(isbn));
+  if (isbnMatch) return { bibtex, citekey: isbnMatch.citekey, changed: false };
+
+  const candidateDoi = normalizeDoi(candidate.fields.doi);
+  const sameBook = (candidateDoi
+    ? existing.entries.find((entry) => normalizeDoi(entry.fields.doi) === candidateDoi)
+    : undefined)
+    ?? wholeBooks.find((entry) => !entry.fields.isbn?.trim() && entriesShareTitleAuthorYear(entry, candidate));
+  if (sameBook) {
+    if (sameBook.fields.isbn?.trim()) return { bibtex, citekey: sameBook.citekey, changed: false };
+    return {
+      bibtex: applyBibtexFieldUpdates(bibtex, { [sameBook.citekey]: { isbn } }),
+      citekey: sameBook.citekey,
+      changed: true,
+    };
+  }
+
+  return appendWithUniqueCitekey(bibtex, existing.entries, candidate);
 }
 
 function findTopLevelComma(text: string): number {

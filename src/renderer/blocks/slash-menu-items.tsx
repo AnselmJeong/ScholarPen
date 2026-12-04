@@ -10,7 +10,7 @@ import type { ScholarEditor } from "./schema";
 
 export function getScholarSlashMenuItems(
   editor: ScholarEditor,
-  onOpenDOIDialog: () => void,
+  onOpenCitationLookup: () => void,
   onAddComment: () => void,
   onHumanize: () => void,
   onRemoveWatermark: () => void,
@@ -18,14 +18,14 @@ export function getScholarSlashMenuItems(
 ): DefaultReactSuggestionItem[] {
   // Ordered by how often each is used.
   return [
-    // Insert DOI — opens dialog to resolve DOI and insert as inline citation
+    // Insert DOI or ISBN — opens a dialog that resolves either and inserts an inline citation
     {
-      title: "Insert DOI",
-      aliases: ["doi", "cite", "citation", "reference", "bib", "bibliography"],
+      title: "Insert DOI or ISBN",
+      aliases: ["doi", "isbn", "book", "cite", "citation", "reference", "bib", "bibliography"],
       group: "Scholar",
       icon: <span className="text-xs font-mono font-bold leading-none">DOI</span>,
-      subtext: "Resolve a DOI and insert as inline citation",
-      onItemClick: onOpenDOIDialog,
+      subtext: "Resolve a DOI or a book's ISBN and insert as inline citation",
+      onItemClick: onOpenCitationLookup,
     },
     // Math equation block
     {
@@ -100,7 +100,7 @@ export function getScholarSlashMenuItems(
         insertOrUpdateBlockForSlashMenu(editor, { type: "abstract" }),
     },
   ].filter(item => {
-    const owner = item.title === "Insert DOI" ? "scholarpen.bibliography"
+    const owner = item.title === "Insert DOI or ISBN" ? "scholarpen.bibliography"
       : item.title === "AI writing score" ? "scholarpen.ai-writing-score"
       : item.title === "Humanize" || item.title === "Remove watermark" ? "scholarpen.text-cleanup" : null;
     return !owner || extensionEnabled(owner);

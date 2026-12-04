@@ -1,4 +1,10 @@
 import type { CitationMetadata } from "../../../shared/rpc-types";
+import { isbn13To10, normalizeIsbn } from "../../../shared/isbn";
+
+const ISBN_LOOKUP_TIMEOUT_MS = 20_000;
+/** CrossRef types of a whole book; chapters carry the book's ISBN too. */
+const CROSSREF_BOOK_TYPES = new Set(["book", "monograph", "edited-book", "reference-book"]);
+const CJK_SCRIPT = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 export interface SupportingCitation extends CitationMetadata {
   abstract?: string;
@@ -99,6 +105,63 @@ class CitationClient {
     });
 
     return { doi: cleanDoi, citekey, title: work.title?.[0] ?? "", authors, year, journal: work["container-title"]?.[0], volume: work.volume, pages: work.page, bibtex };
+  }
+
+  /**
+   * Look a book up by ISBN-10 or ISBN-13: CrossRef first (scholarly books, and
+   * it gives the book's DOI), then Open Library. Returns an `@book` entry with
+   * the ISBN-13 in its `isbn` field.
+   */
+  async resolveISBN(isbn: string): Promise<CitationMetadata> {
+    const isbn13 = normalizeIsbn(isbn);
+    if (!isbn13) throw new Error(`"${isbn}" is not a valid ISBN-10 or ISBN-13.`);
+    const [crossref, openLibrary] = await Promise.allSettled([
+      this.crossrefBookByIsbn(isbn13),
+      this.openLibraryBookByIsbn(isbn13),
+    ]);
+    const fromCrossref = crossref.status === "fulfilled" ? crossref.value : null;
+    const fromOpenLibrary = openLibrary.status === "fulfilled" ? openLibrary.value : null;
+    const book = chooseBookRecord(fromCrossref, fromOpenLibrary);
+    if (book) return bookMetadata(book, isbn13);
+    if (crossref.status === "rejected" && openLibrary.status === "rejected") {
+      throw new Error(`Could not reach CrossRef or Open Library to look up ISBN ${isbn13}. Check the connection and try again.`);
+    }
+    throw new Error(`No book with ISBN ${isbn13} was found in CrossRef or Open Library.`);
+  }
+
+  private async crossrefBookByIsbn(isbn13: string): Promise<BookRecord | null> {
+    // CrossRef stores ISBNs as deposited, so older books only match their ISBN-10.
+    const isbn10 = isbn13To10(isbn13);
+    const filters = [`isbn:${isbn13}`, ...(isbn10 ? [`isbn:${isbn10}`] : []), ...[...CROSSREF_BOOK_TYPES].map((type) => `type:${type}`)];
+    const params = new URLSearchParams({ filter: filters.join(","), rows: "5" });
+    const res = await fetch(`https://api.crossref.org/works?${params}`, {
+      headers: { "User-Agent": "ScholarPen/0.1.0 (mailto:scholarpen@example.com)" },
+      signal: AbortSignal.timeout(ISBN_LOOKUP_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`CrossRef error: HTTP ${res.status}`);
+    const data = await res.json() as { message?: { items?: CrossRefWork[] } };
+    for (const work of data.message?.items ?? []) {
+      const book = bookFromCrossref(work, isbn13);
+      if (book) return book;
+    }
+    return null;
+  }
+
+  private async openLibraryBookByIsbn(isbn13: string): Promise<BookRecord | null> {
+    const isbn10 = isbn13To10(isbn13);
+    const keys = [`ISBN:${isbn13}`, ...(isbn10 ? [`ISBN:${isbn10}`] : [])];
+    const params = new URLSearchParams({ bibkeys: keys.join(","), format: "json", jscmd: "data" });
+    const res = await fetch(`https://openlibrary.org/api/books?${params}`, {
+      headers: { "User-Agent": "ScholarPen/0.1.0 (mailto:scholarpen@example.com)" },
+      signal: AbortSignal.timeout(ISBN_LOOKUP_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`Open Library error: HTTP ${res.status}`);
+    const data = await res.json() as Record<string, OpenLibraryBook | undefined>;
+    for (const key of keys) {
+      const record = data[key];
+      if (record) return bookFromOpenLibrary(record);
+    }
+    return null;
   }
 
   // OpenAlex → 학술 검색
@@ -295,10 +358,178 @@ class CitationClient {
   }
 }
 
+// ── Books by ISBN ───────────────────────────────────────────────────────────
+
+/** A person in a book record: a parsed name, or a name kept whole (an organization, a CJK name). */
+export type BookPerson = { family: string; given?: string } | { literal: string };
+
+export interface BookRecord {
+  title: string;
+  authors: BookPerson[];
+  editors: BookPerson[];
+  year?: number;
+  publisher?: string;
+  address?: string;
+  edition?: string;
+  doi?: string;
+  source: "Crossref" | "Open Library";
+}
+
+function plainText(value: string | undefined): string {
+  return cleanAbstract(value) ?? "";
+}
+
+function crossrefPeople(people: CrossRefPerson[] | undefined): BookPerson[] {
+  return (people ?? []).flatMap((person): BookPerson[] => {
+    const family = plainText(person.family);
+    if (family) return [{ family, given: plainText(person.given) || undefined }];
+    const literal = plainText(person.name);
+    return literal ? [{ literal }] : [];
+  });
+}
+
+function crossrefYear(work: CrossRefWork): number | undefined {
+  for (const date of [work.issued, work.published, work["published-print"], work["published-online"]]) {
+    const year = date?.["date-parts"]?.[0]?.[0];
+    if (typeof year === "number" && year > 0) return year;
+  }
+  return undefined;
+}
+
+/** A CrossRef work as a book when it is a whole book carrying the ISBN; null for chapters and other ISBNs. */
+export function bookFromCrossref(work: CrossRefWork, isbn13: string): BookRecord | null {
+  if (!CROSSREF_BOOK_TYPES.has(work.type ?? "")) return null;
+  if (!(work.ISBN ?? []).some((value) => normalizeIsbn(value) === isbn13)) return null;
+  const title = plainText(work.title?.[0]);
+  if (!title) return null;
+  const subtitle = plainText(work.subtitle?.[0]);
+  const doi = normalizeDOI(work.DOI);
+  return {
+    title: subtitle && !title.toLowerCase().includes(subtitle.toLowerCase()) ? `${title}: ${subtitle}` : title,
+    authors: crossrefPeople(work.author),
+    editors: crossrefPeople(work.editor),
+    year: crossrefYear(work),
+    publisher: plainText(work.publisher) || undefined,
+    address: plainText(work["publisher-location"]) || undefined,
+    edition: plainText(work["edition-number"]) || undefined,
+    doi: isDOI(doi) ? doi : undefined,
+    source: "Crossref",
+  };
+}
+
+/** "Thomas H. Cormen" → Cormen, Thomas H.; a name already written "Family, Given" or in a CJK script stays as written. */
+function personFromName(name: string): BookPerson | null {
+  const text = name.replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  const comma = text.indexOf(",");
+  if (comma > 0) return { family: text.slice(0, comma).trim(), given: text.slice(comma + 1).trim() || undefined };
+  if (CJK_SCRIPT.test(text) || !text.includes(" ")) return { family: text };
+  const words = text.split(" ");
+  return { family: words.at(-1)!, given: words.slice(0, -1).join(" ") };
+}
+
+export function bookFromOpenLibrary(record: OpenLibraryBook): BookRecord | null {
+  const title = plainText(record.title);
+  if (!title) return null;
+  // Open Library romanizes many subtitles of Korean, Chinese and Japanese books;
+  // a romanized subtitle after a title in its own script is noise.
+  const subtitle = plainText(record.subtitle);
+  const keepSubtitle = subtitle && !(CJK_SCRIPT.test(title) && !CJK_SCRIPT.test(subtitle));
+  const year = Number(record.publish_date?.match(/\b(1[5-9]\d\d|20\d\d)\b/)?.[1]);
+  return {
+    title: keepSubtitle ? `${title}: ${subtitle}` : title,
+    authors: (record.authors ?? []).flatMap((author) => {
+      const person = personFromName(author.name ?? "");
+      return person ? [person] : [];
+    }),
+    editors: [],
+    year: year > 0 ? year : undefined,
+    publisher: plainText(record.publishers?.[0]?.name) || undefined,
+    address: plainText(record.publish_places?.[0]?.name) || undefined,
+    source: "Open Library",
+  };
+}
+
+/**
+ * CrossRef's record wins when it names an author or editor; otherwise Open
+ * Library's, keeping the DOI CrossRef found for the same ISBN.
+ */
+export function chooseBookRecord(crossref: BookRecord | null, openLibrary: BookRecord | null): BookRecord | null {
+  if (crossref && (crossref.authors.length > 0 || crossref.editors.length > 0)) return crossref;
+  if (openLibrary) return crossref?.doi ? { ...openLibrary, doi: crossref.doi } : openLibrary;
+  return crossref;
+}
+
+function bibtexValue(value: string): string {
+  return value.replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function bibtexPerson(person: BookPerson): string {
+  if ("literal" in person) return CJK_SCRIPT.test(person.literal) ? bibtexValue(person.literal) : `{${bibtexValue(person.literal)}}`;
+  return person.given ? `${bibtexValue(person.family)}, ${bibtexValue(person.given)}` : bibtexValue(person.family);
+}
+
+function displayPerson(person: BookPerson): string {
+  if ("literal" in person) return person.literal;
+  return person.given ? `${person.family}, ${person.given}` : person.family;
+}
+
+function citekeyName(person: BookPerson | undefined): string {
+  if (!person) return "unknown";
+  const name = "literal" in person ? person.literal.split(/\s+/)[0] : person.family;
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") || "unknown";
+}
+
+/** Citation metadata with an `@book` BibTeX entry for a book found by ISBN. */
+export function bookMetadata(book: BookRecord, isbn13: string): CitationMetadata {
+  const people = book.authors.length > 0 ? book.authors : book.editors;
+  const titleWord = book.title.split(/\s+/)[0].toLowerCase().replace(/[^a-z]/g, "");
+  const citekey = `${citekeyName(people[0])}${book.year ?? ""}${titleWord}`;
+  const lines = [`@book{${citekey},`];
+  if (book.authors.length > 0) lines.push(`  author = {${book.authors.map(bibtexPerson).join(" and ")}},`);
+  if (book.editors.length > 0) lines.push(`  editor = {${book.editors.map(bibtexPerson).join(" and ")}},`);
+  lines.push(`  title = {${bibtexValue(book.title)}},`);
+  if (book.year) lines.push(`  year = {${book.year}},`);
+  if (book.edition) lines.push(`  edition = {${bibtexValue(book.edition)}},`);
+  if (book.publisher) lines.push(`  publisher = {${bibtexValue(book.publisher)}},`);
+  if (book.address) lines.push(`  address = {${bibtexValue(book.address)}},`);
+  lines.push(`  isbn = {${isbn13}},`);
+  if (book.doi) lines.push(`  doi = {${book.doi}},`);
+  lines.push("}");
+  return {
+    doi: book.doi ?? "",
+    isbn: isbn13,
+    citekey,
+    title: book.title,
+    authors: people.map(displayPerson),
+    year: book.year ?? 0,
+    bibtex: lines.join("\n"),
+  };
+}
+
+interface OpenLibraryBook {
+  title?: string;
+  subtitle?: string;
+  authors?: Array<{ name?: string }>;
+  publishers?: Array<{ name?: string }>;
+  publish_places?: Array<{ name?: string }>;
+  publish_date?: string;
+}
+
 // CrossRef API types (minimal)
+interface CrossRefPerson {
+  family?: string;
+  given?: string;
+  name?: string;
+}
+
 interface CrossRefWork {
+  type?: string;
   title?: string[];
-  author?: Array<{ family?: string; given?: string }>;
+  subtitle?: string[];
+  author?: CrossRefPerson[];
+  editor?: CrossRefPerson[];
+  issued?: { "date-parts": number[][] };
   published?: { "date-parts": number[][] };
   "published-print"?: { "date-parts": number[][] };
   "published-online"?: { "date-parts": number[][] };
@@ -306,6 +537,10 @@ interface CrossRefWork {
   volume?: string;
   page?: string;
   DOI?: string;
+  ISBN?: string[];
+  publisher?: string;
+  "publisher-location"?: string;
+  "edition-number"?: string;
   abstract?: string;
 }
 

@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import {
   buildDoiResolverUrl,
   buildDoiCitationInsertionPlan,
+  buildIsbnCitationInsertionPlan,
   normalizeDoi,
   parseBibtexCitekeys,
   parseBibtexEntries,
@@ -57,7 +58,8 @@ import {
   protectSelectionSlice,
 } from "./ai-inline-edit-protection";
 import { AISelectionTargetExtension, applyAISelection, suggestAISelection, trackAISelection, releaseAISelection } from "./ai-selection-target";
-import { DOIInputDialog } from "./DOIInputDialog";
+import { CitationLookupDialog, type CitationLookup } from "./CitationLookupDialog";
+import { bibtexIsbns } from "../../../shared/isbn";
 import { FindReplacePanel } from "./FindReplacePanel";
 import { setCitationHoverMetadata, type CitationHoverMetadata } from "../../blocks/citation-inline";
 import type { DeepenAnalysisRequest } from "../../ai/deepen-analysis";
@@ -591,20 +593,22 @@ function CollabEditorArea({
     };
   }, [editor]);
 
-  // ── DOI resolution & insertion ───────────────────────────────────────────
-  const handleDOISubmit = useCallback(async (doi: string) => {
+  // ── DOI / ISBN resolution & insertion ────────────────────────────────────
+  const handleCitationLookup = useCallback(async (lookup: CitationLookup) => {
     if (!project) return;
     setDoiLoading(true);
     setDoiError(null);
     try {
-      const meta = await rpc.resolveDOI(doi);
+      const isIsbn = lookup.kind === "isbn";
+      const meta = isIsbn ? await rpc.resolveISBN(lookup.value) : await rpc.resolveDOI(lookup.value);
 
       // Always read fresh from disk to avoid stale-state race conditions.
-      // Check by DOI first (catches same paper with different citekeys),
-      // then fall back to citekey check.
+      // An entry with the same DOI (or ISBN) wins over a citekey match.
       const existing = await rpc.loadBibtex(project.path);
       const normalizedDOI = normalizeDoi(meta.doi);
-      const plan = buildDoiCitationInsertionPlan(existing ?? "", meta.bibtex, normalizedDOI);
+      const plan = isIsbn
+        ? buildIsbnCitationInsertionPlan(existing ?? "", meta.bibtex, lookup.value)
+        : buildDoiCitationInsertionPlan(existing ?? "", meta.bibtex, normalizedDOI);
       const effectiveCitekey = plan.citekey;
 
       if (plan.changed) {
@@ -613,8 +617,11 @@ function CollabEditorArea({
         const savedEntry = parseBibtexEntries(saved ?? "").entries.find(
           (entry) => entry.citekey === effectiveCitekey,
         );
-        if (!savedEntry || normalizeDoi(savedEntry.fields.doi) !== normalizedDOI) {
-          throw new Error(`Could not verify DOI for '${effectiveCitekey}' in references.bib after saving.`);
+        const verified = savedEntry && (isIsbn
+          ? bibtexIsbns(savedEntry.fields.isbn).includes(lookup.value)
+          : normalizeDoi(savedEntry.fields.doi) === normalizedDOI);
+        if (!verified) {
+          throw new Error(`Could not verify ${isIsbn ? "ISBN" : "DOI"} for '${effectiveCitekey}' in references.bib after saving.`);
         }
         applyBibtexState(saved ?? "");
       }
@@ -629,7 +636,7 @@ function CollabEditorArea({
       });
     } catch (err) {
       setDoiError(
-        err instanceof Error ? err.message : "Failed to resolve DOI. Check the value and try again."
+        err instanceof Error ? err.message : "Failed to resolve the DOI or ISBN. Check the value and try again."
       );
     } finally {
       setDoiLoading(false);
@@ -943,13 +950,13 @@ function CollabEditorArea({
         documentReady={documentReady}
       />
 
-      {/* DOI input dialog */}
-      <DOIInputDialog
+      {/* DOI / ISBN citation dialog */}
+      <CitationLookupDialog
         isOpen={doiDialogOpen}
         isLoading={doiLoading}
         error={doiError}
         onClose={() => { setDoiDialogOpen(false); setDoiError(null); }}
-        onSubmit={handleDOISubmit}
+        onSubmit={handleCitationLookup}
       />
 
       {/* AI inline edit panel — rendered via portal, independent of toolbar lifecycle */}

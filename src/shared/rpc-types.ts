@@ -42,7 +42,10 @@ export interface OllamaProxyResponse {
 }
 
 export interface CitationMetadata {
+  /** Empty for a book found by ISBN that has no DOI. */
   doi: string;
+  /** ISBN-13 of a book looked up by ISBN. */
+  isbn?: string;
   citekey: string;
   title: string;
   authors: string[];

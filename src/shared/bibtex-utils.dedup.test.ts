@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildBibtexDeduplicationPlan,
   buildDoiCitationInsertionPlan,
+  buildIsbnCitationInsertionPlan,
   collectDocumentCitationKeys,
   findDuplicateBibtexGroups,
   parseBibtexEntries,
@@ -134,6 +135,97 @@ describe("DOI citation insertion", () => {
     const plan = buildDoiCitationInsertionPlan(existing, resolved, "https://doi.org/10.1038/nrn2787");
 
     expect(plan).toEqual({ bibtex: existing, citekey: "canonicalKey", changed: false });
+  });
+});
+
+describe("ISBN citation insertion", () => {
+  const book = `@book{cormen2009introduction,
+  author = {Cormen, Thomas H. and Leiserson, Charles E.},
+  title = {Introduction to Algorithms},
+  year = {2009},
+  publisher = {The MIT Press},
+  isbn = {9780262033848},
+}`;
+
+  test("appends a new book", () => {
+    const plan = buildIsbnCitationInsertionPlan("", book, "9780262033848");
+
+    expect(plan.citekey).toBe("cormen2009introduction");
+    expect(plan.changed).toBe(true);
+    expect(parseBibtexEntries(plan.bibtex).entries[0].fields.isbn).toBe("9780262033848");
+  });
+
+  test("cites the book already listed under its ISBN-10", () => {
+    const existing = book
+      .replace("cormen2009introduction", "clrs")
+      .replace("isbn = {9780262033848}", "isbn = {0-262-03384-4}");
+
+    const plan = buildIsbnCitationInsertionPlan(existing, book, "0262033844");
+
+    expect(plan).toEqual({ bibtex: existing, citekey: "clrs", changed: false });
+  });
+
+  test("never cites a chapter that carries the book's ISBN", () => {
+    const chapter = `@incollection{smith2009chapter,
+  author = {Smith, Jane},
+  title = {A Chapter},
+  booktitle = {Introduction to Algorithms},
+  year = {2009},
+  isbn = {9780262033848},
+}`;
+
+    const plan = buildIsbnCitationInsertionPlan(chapter, book, "9780262033848");
+
+    expect(plan.citekey).toBe("cormen2009introduction");
+    expect(parseBibtexEntries(plan.bibtex).entries).toHaveLength(2);
+  });
+
+  test("adds the ISBN to the same book entered without one, whatever its citekey", () => {
+    const existing = `@book{clrs,
+  author = {Thomas H. Cormen},
+  title = {Introduction to Algorithms},
+  year = {2009},
+}`;
+
+    const plan = buildIsbnCitationInsertionPlan(existing, book, "9780262033848");
+
+    expect(plan.citekey).toBe("clrs");
+    expect(plan.changed).toBe(true);
+    const entries = parseBibtexEntries(plan.bibtex).entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0].fields.isbn).toBe("9780262033848");
+  });
+
+  test("cites the entry with the book's DOI", () => {
+    const withDoi = book.replace("  isbn = {9780262033848},", "  isbn = {9780262033848},\n  doi = {10.5555/1614191}");
+    const existing = `@book{clrs,
+  author = {Cormen, T.},
+  title = {CLRS},
+  year = {2009},
+  doi = {10.5555/1614191}
+}`;
+
+    const plan = buildIsbnCitationInsertionPlan(existing, withDoi, "9780262033848");
+
+    expect(plan.citekey).toBe("clrs");
+    expect(parseBibtexEntries(plan.bibtex).entries[0].fields.isbn).toBe("9780262033848");
+  });
+
+  test("uses a new citekey instead of citing an unrelated collision", () => {
+    const existing = `@article{cormen2009introduction,
+  author = {Someone, Else},
+  title = {A different paper},
+  year = {2009}
+}`;
+
+    const plan = buildIsbnCitationInsertionPlan(existing, book, "9780262033848");
+
+    expect(plan.citekey).toBe("cormen2009introductiona");
+    expect(parseBibtexEntries(plan.bibtex).entries).toHaveLength(2);
+  });
+
+  test("requires the resolved entry to carry the requested ISBN", () => {
+    expect(() => buildIsbnCitationInsertionPlan("", book, "9780804429573")).toThrow("does not contain the requested ISBN");
   });
 });
 

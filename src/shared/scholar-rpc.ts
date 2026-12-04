@@ -147,6 +147,8 @@ type BunRequests = RPCSchema<{
     };
     // Citations
     resolveDOI: { params: { doi: string }; response: CitationMetadata };
+    /** A book by ISBN-10 or ISBN-13 (CrossRef, then Open Library), as an `@book` entry. */
+    resolveISBN: { params: { isbn: string }; response: CitationMetadata };
     searchCitations: { params: { query: string }; response: CitationMetadata[] };
     /** Core read of the canonical references.bib; available while the Bibliography plugin is disabled. */
     readBibliography: { params: { projectPath: string }; response: string };

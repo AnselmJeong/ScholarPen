@@ -444,6 +444,7 @@ function mockRpc(method: string, _args: unknown[]): unknown {
       validations: [],
     },
     resolveDOI: null,
+    resolveISBN: null,
     searchCitations: [],
     listProjectFiles: [],
     openFolderDialog: null,
@@ -651,6 +652,7 @@ export const rpc = {
     }),
   // ── Citation ──────────────────────────────────────────
   resolveDOI: (doi: string) => call<CitationMetadata>("resolveDOI", { doi }),
+  resolveISBN: (isbn: string) => call<CitationMetadata>("resolveISBN", { isbn }),
   searchCitations: (query: string) =>
     call<CitationMetadata[]>("searchCitations", { query }),
   // ── File Tree ─────────────────────────────────────────

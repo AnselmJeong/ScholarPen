@@ -24,6 +24,7 @@ export const legacyExtensionCommands: Record<string, string> = {
   "deduplicateBibliography": "scholarpen.bibliography.deduplicateBibliography",
   "validateAndCleanBibliography": "scholarpen.bibliography.validateAndCleanBibliography",
   "resolveDOI": "scholarpen.bibliography.resolveDOI",
+  "resolveISBN": "scholarpen.bibliography.resolveISBN",
   "searchCitations": "scholarpen.bibliography.searchCitations",
   "discoverQuartoExtensions": "scholarpen.quarto.discoverQuartoExtensions",
   "renderQuartoBook": "scholarpen.quarto.renderQuartoBook"
