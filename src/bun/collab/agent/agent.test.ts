@@ -481,6 +481,19 @@ test("cancelling a hung model clears AI working without waiting for the provider
   expect(threadOf(session, threadId).meta).toMatchObject({ assignee: "me", status: "open", statusNote: "Cancelled" });
 });
 
+test("a safeguard refusal on a Korean comment is reported in Korean, without asking to retry the same model", async () => {
+  const { claudeRefusalError } = await import("../../../shared/claude");
+  const { session } = await setup(async () => { throw new Error(claudeRefusalError({ model: "claude-opus-5-5", category: "bio" })); });
+  const threadId = comment(session, "p1", "@AI Berman 2000, Zarate 2006 의 DOI를 알려줘");
+  await waitFor(() => agent!.jobs(session.docKey)[0]?.state === "failed");
+  const thread = threadOf(session, threadId);
+  const reply = thread.comments.at(-1)?.text ?? "";
+  expect(reply).toStartWith("작업이 중단되었습니다: Claude Opus 5.5의 안전장치가 이 요청을 막았습니다(생물학 위험 내용으로 판단).");
+  expect(reply).toContain("Sonnet");
+  expect(reply).not.toMatch(/The task|retry|다시 요청해/);
+  expect(thread.meta.statusNote).toStartWith("실패: Claude Opus 5.5");
+});
+
 test("a later batch failure leaves earlier suggestions linked for Accept/Reject", async () => {
   let calls = 0;
   const { session } = await setup(async messages => {

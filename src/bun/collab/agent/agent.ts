@@ -63,6 +63,7 @@ import { mapGuidance, type ManuscriptMap } from "../../../shared/manuscript-map"
 import { recordRevision, REVISIONS_MAP, type RevisionEntry, type RevisionParagraph } from "../../../shared/collab/revision-log";
 
 import { AI_EDITS_MAP, AI_META_ORIGIN, AI_ORIGIN } from "./origins";
+import { failureNotes, interruptedNotes } from "./failure-notes";
 export { AI_EDITS_MAP, AI_META_ORIGIN, AI_ORIGIN };
 
 function detectionThread(thread: ThreadSnapshot) {
@@ -214,8 +215,9 @@ export class CollabAgent {
       for (const thread of readThreads(threads)) {
         if (thread.meta.status === "in-progress") {
           const score = detectionThread(thread);
-          updateThreadMeta(threads, thread.id, { assignee: "me", status: "open", statusNote: score ? "AI 분석이 중단되었습니다." : "Interrupted. Ask AI to retry when ready." });
-          addThreadComment(threads, thread.id, SCHOLARPEN_AI.userId, score ? "AI 분석이 중단되어 결과가 없습니다." : "The previous AI task was interrupted. Any existing suggestions remain available for review. Ask AI to retry when ready.");
+          const notes = interruptedNotes(thread);
+          updateThreadMeta(threads, thread.id, { assignee: "me", status: "open", statusNote: score ? "AI 분석이 중단되었습니다." : notes.statusNote });
+          addThreadComment(threads, thread.id, SCHOLARPEN_AI.userId, score ? "AI 분석이 중단되어 결과가 없습니다." : notes.reply);
         }
       }
       for (const thread of readThreads(threads)) {
@@ -324,13 +326,14 @@ export class CollabAgent {
       const message = error instanceof Error ? error.message : String(error);
       if (job.view.threadId) {
         const thread = readThreads(attachment.session.ydoc.getMap(COLLAB_THREADS_MAP)).find(item => item.id === job.view.threadId);
-        if (thread?.meta.status === "in-progress") this.setThread(attachment, thread.id, {
-          assignee: "me", status: thread.meta.changeSet === undefined ? "open" : "proposed",
-          statusNote: controller.signal.aborted ? "Cancelled" : `Failed: ${message}`,
-        }, detectionThread(thread) ? (controller.signal.aborted ? "AI 분석이 취소되었습니다." : `AI 분석에 실패했습니다: ${message}`) : `${controller.signal.aborted ? "The task was cancelled." : `The task stopped: ${message}`} ` +
-          (thread.meta.documentAction === "resolve-comments"
-            ? "No manuscript edits were applied by this coordinated request. Ask AI to retry when ready."
-            : "Any earlier suggestions remain available for review. Ask AI to retry when ready."));
+        if (thread?.meta.status === "in-progress") {
+          const notes = failureNotes(thread, {
+            error: message, aborted: controller.signal.aborted, coordinated: thread.meta.documentAction === "resolve-comments",
+          });
+          this.setThread(attachment, thread.id, {
+            assignee: "me", status: thread.meta.changeSet === undefined ? "open" : "proposed", statusNote: notes.statusNote,
+          }, detectionThread(thread) ? (controller.signal.aborted ? "AI 분석이 취소되었습니다." : `AI 분석에 실패했습니다: ${message}`) : notes.reply);
+        }
       }
       this.update(job, { state: controller.signal.aborted ? "cancelled" : "failed", detail: message, finishedAt: this.now() });
     } finally {

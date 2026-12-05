@@ -26,6 +26,8 @@ const REFUSAL_CATEGORIES: Record<string, string> = {
   reasoning_extraction: "모델 출력 복제 시도로 판단",
 };
 
+const REFUSAL_MARK = "의 안전장치가 이 요청을 막았습니다";
+
 /**
  * The model's safeguards stopped the answer. Ordinary manuscripts (drug
  * mechanisms, for one) are sometimes flagged, and the same model refuses the
@@ -37,6 +39,11 @@ export function claudeRefusalError(refusal: { model?: string; category?: string 
   const remedy = /^opus/i.test(label)
     ? "Settings에서 모델을 Sonnet이나 다른 AI 제공자로 바꾼 뒤 다시 시도해 주세요."
     : "Settings에서 다른 모델이나 AI 제공자로 바꾼 뒤 다시 시도해 주세요.";
-  return `Claude${label ? ` ${label}` : ""}의 안전장치가 이 요청을 막았습니다${reason ? `(${reason})` : ""}. `
-    + `정상적인 학술 원고도 이렇게 잘못 걸릴 때가 있으며, 같은 모델로 다시 시도해도 결과는 같습니다. ${remedy} 유료 API로 전환하지 않았습니다.`;
+  return `Claude${label ? ` ${label}` : ""}${REFUSAL_MARK}${reason ? `(${reason})` : ""}. `
+    + `정상적인 학술 원고도 이렇게 잘못 걸릴 때가 있으며, 같은 모델로 다시 시도해도 결과는 같습니다. ${remedy}`;
+}
+
+/** An error message from `claudeRefusalError`: retrying the same model will not help. */
+export function isClaudeRefusal(message: string) {
+  return message.includes(REFUSAL_MARK);
 }
