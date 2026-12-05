@@ -312,6 +312,17 @@ function browserDemoMock(method: string, params?: unknown): unknown {
         folder("exports", `${root}/exports`, [file("references.bib", `${root}/exports/references.bib`, "reference")]),
       ];
     }
+    case "listAgentMentionableFiles": {
+      const root = args.projectPath ?? "/demo-paper";
+      const entry = (displayPath: string, kind: FileNode["kind"]) =>
+        ({ name: displayPath.split("/").pop()!, path: `${root}/${displayPath}`, displayPath, kind });
+      return [
+        entry("documents/introduction.scholarpen.json", "document"),
+        entry("documents/methods.scholarpen.json", "document"),
+        entry("drafts/outline.md", "note"),
+        entry("exports/references.bib", "reference"),
+      ];
+    }
     case "loadDocument":
     case "loadManuscript":
       return [
@@ -764,7 +775,7 @@ export const rpc = {
     call<ProjectReviewSettings>("collabSetReviewCategory", { docKey, category, enabled }),
   collabReviewSection: (docKey: string, blockId: string) =>
     call<void>("collabReviewSection", { docKey, blockId }),
-  collabDraftSection: (docKey: string, blockId: string) => call<void>("collabDraftSection", { docKey, blockId }),
+  collabDraftSection: (docKey: string, blockId: string, brief?: string) => call<void>("collabDraftSection", { docKey, blockId, brief }),
   assistantEditDocument: (request: AssistantEditRequest) => call<AssistantEditResult>("assistantEditDocument", request),
   collabHistoryList: (docKey: string) => call<HistoryEntry[] | null>("collabHistoryList", { docKey }),
   collabHistoryVersion: (docKey: string, entryId: string) =>

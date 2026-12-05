@@ -122,9 +122,9 @@ test("the AI drafts a section it owns from the author's notes", async () => {
     prompt = messages[1].content as string;
     return "We enrolled 40 adults at two sites [@kim2021].\n\nThe trial ran for eight weeks [TODO: dates].";
   });
-  expect(() => enqueueDraft(agent, session.docKey, "m1", async () => "")).toThrow("AI drafts");
+  await expect(enqueueDraft(agent, session.docKey, "m1", async () => "")).rejects.toThrow("AI drafts");
   session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit", brief: "Concise, past tense." });
-  enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
   for (let i = 0; i < 200 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
 
   expect(prompt).toContain("n=40 adults, 2 sites [@kim2021]");
@@ -141,6 +141,54 @@ test("the AI drafts a section it owns from the author's notes", async () => {
   expect(threadRange(readDoc(session), thread.id)).not.toBeNull();
   expect(agent.undoLast(session.docKey)).toBe(true);
   expect((yDocToBlocks(editor, session.ydoc, "document-store") as any[]).length).toBe(BLOCKS.length);
+});
+
+test("a draft reads the files its brief names and cites only works the project has", async () => {
+  let system = "";
+  let user = "";
+  const session = await setup(async (messages) => {
+    system = messages[0].content as string;
+    user = messages[1].content as string;
+    return "Berman showed a rapid effect [@berman2000; @made2099]. We enrolled adults [@kim2021].";
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit", brief: "An older brief." });
+  const asked: Array<{ brief: string; projectPath: string }> = [];
+  const brief = "Explain the rapid-acting turn. Use @[resources/ketamine.qmd] for the history.";
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages), {
+    brief,
+    resolveReferences: async (text, projectPath) => {
+      asked.push({ brief: text, projectPath });
+      return [{ token: "resources/ketamine.qmd", filePath: "/p/resources/ketamine.qmd", fileName: "ketamine.qmd",
+        displayPath: "resources/ketamine.qmd", content: "Ketamine lifted mood within hours [@berman2000].", truncated: false }];
+    },
+    citekeys: async () => new Set(["berman2000"]),
+  });
+  for (let i = 0; i < 200 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  expect(asked).toEqual([{ brief, projectPath: "/p" }]);
+  expect(system).toContain("project_references");
+  expect(user).toContain("Ketamine lifted mood within hours");
+  expect(user).toContain(brief);
+  expect(user).not.toContain("An older brief.");
+  const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+  const ids = blocks.map((block) => block.id);
+  const [drafted] = blocks.slice(ids.indexOf("m2") + 1, ids.indexOf("results"));
+  const parts = drafted.content.map((part: any) => part.type === "citation" ? `[${part.props.citekey}]` : part.text);
+  // berman2000 is in references.bib, kim2021 in the author's notes; made2099 is neither.
+  expect(parts).toEqual(["Berman showed a rapid effect ", "[berman2000]",
+    "[TODO: @made2099 not in references.bib]. We enrolled adults ", "[kim2021]", "."]);
+  const thread = readThreads(session.ydoc.getMap(COLLAB_THREADS_MAP)).find((t) => t.meta.category === "draft")!;
+  expect(thread.comments[0].text).toContain("from your notes and 1 source file.");
+});
+
+test("a draft whose brief names a missing file is refused before it starts", async () => {
+  const session = await setup(async () => "Never asked.");
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await expect(enqueueDraft(agent, session.docKey, "m2", async () => "Never asked.", {
+    brief: "Use @[resources/gone.qmd].",
+    resolveReferences: async () => { throw new Error("Referenced file or folder was not found in this project: resources/gone.qmd"); },
+  })).rejects.toThrow("resources/gone.qmd");
+  expect(agent.isBusy(session.docKey)).toBe(false);
 });
 
 test("citations in drafts become citation nodes", () => {
@@ -178,7 +226,7 @@ test("a planned draft shows its paragraphs first and follows the author's change
     return "The trial ran for eight weeks.";
   });
   session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
-  enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
   for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
 
   expect(seenWhileWriting).toEqual([
@@ -208,7 +256,7 @@ test("a draft that stops part-way keeps what it wrote and clears its plan", asyn
     return "The first paragraph.";
   });
   session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
-  enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
   for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
   const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
   expect(blocks.some((block) => block.type === "aiPlaceholder")).toBe(false);

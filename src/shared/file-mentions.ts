@@ -77,6 +77,25 @@ export function replaceActiveFileMention(value: string, displayPath: string): st
   return active ? `${value.slice(0, active.start)}${mention} ` : `${value}${mention} `;
 }
 
+/** The unfinished @ query just before the caret of a multi-line field, if any (never across a line break). */
+export function findFileMentionAt(value: string, caret: number): ActiveFileMention | null {
+  const mention = findActiveFileMention(value.slice(0, caret));
+  return mention && !mention.query.includes("\n") ? mention : null;
+}
+
+/** Completes the @ query before the caret with a mention, keeping the text after it. */
+export function insertFileMentionAt(value: string, caret: number, displayPath: string): { value: string; caret: number } {
+  const before = replaceActiveFileMention(value.slice(0, caret), displayPath);
+  const after = value.slice(caret);
+  return { value: before + (after.startsWith(" ") ? after.slice(1) : after), caret: before.length };
+}
+
+/** Removes every bracketed mention of a path, with the space that followed it. */
+export function removeFileMention(value: string, displayPath: string): string {
+  const mention = formatFileMention(displayPath);
+  return value.split(`${mention} `).join("").split(mention).join("");
+}
+
 /** Parse current bracketed mentions and legacy whitespace-delimited mentions. */
 export function parseFileMentions(value: string): ParsedFileMention[] {
   const mentions: ParsedFileMention[] = [];

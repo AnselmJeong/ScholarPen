@@ -238,7 +238,7 @@ type BunRequests = RPCSchema<{
     collabSetAgentPaused: { params: { paused: boolean }; response: void };
     collabSetReviewCategory: { params: { docKey: string; category: ReviewCategory; enabled: boolean }; response: ProjectReviewSettings };
     collabReviewSection: { params: { docKey: string; blockId: string }; response: void };
-    collabDraftSection: { params: { docKey: string; blockId: string }; response: void };
+    collabDraftSection: { params: { docKey: string; blockId: string; brief?: string }; response: void };
     /** Applies an edit the Assistant tab wrote to an open manuscript, through ScholarPen AI's edit path. */
     assistantEditDocument: { params: AssistantEditRequest; response: AssistantEditResult };
     // Version history of an open document (see bun/collab/history)

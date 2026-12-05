@@ -693,8 +693,8 @@ async function main() {
         citationAuditRun: ({ projectPath, document, citekeys }) => citationAudits.run(projectPath, document, citekeys),
         citationAuditMarkReviewed: ({ projectPath, document, key, fingerprint }) =>
           citationAudits.markReviewed(projectPath, document, key, fingerprint),
-        collabDraftSection: ({ docKey, blockId }) => {
-          enqueueDraft(collabAgent, docKey, blockId, completeWithSettings);
+        collabDraftSection: async ({ docKey, blockId, brief }) => {
+          await enqueueDraft(collabAgent, docKey, blockId, completeWithSettings, { brief, citekeys: projectCitekeys });
         },
         assistantEditDocument: (request) => runAssistantEdit(collabAgent, request, { citekeys: projectCitekeys }),
         collabHistoryList: ({ docKey }) => collabHistory.list(docKey),

@@ -218,7 +218,7 @@ export function ActivityPanel({ editor, documentName, projectPath, onExported }:
       <AIActivitySection editor={editor} />
       <WatermarkResultCard threads={threads} onDismiss={threadId => setMeta(threadId, { resultDismissedAt: Date.now() })} />
       {categoryError && <div className="px-3 py-1"><PanelError>{categoryError}</PanelError></div>}
-      <ZonesSection editor={editor} />
+      <ZonesSection editor={editor} projectPath={projectPath} />
       <RevisionHistory ydoc={collab.ydoc} documentName={documentName} projectPath={projectPath} onExported={onExported} />
       <PanelHeader icon={MessageSquare} title="Comments" meta={documentName ? documentName.replace(".scholarpen.json", "") : undefined}>
         <SegmentedControl label="Comment filter" size="sm" layout="fill" value={filter} onChange={(value) => setFilter(value as Filter)}>
