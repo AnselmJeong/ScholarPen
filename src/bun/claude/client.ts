@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { AgentStreamRequest } from "../agent/providers";
 import type { OllamaMessage } from "../../shared/rpc-types";
 import { validateAgentImages } from "../../shared/agent-images";
-import { CLAUDE_LIMIT_ERROR, CLAUDE_MODELS, type ClaudeStatus } from "../../shared/claude";
+import { CLAUDE_LIMIT_ERROR, CLAUDE_MODELS, claudeRefusalError, type ClaudeStatus } from "../../shared/claude";
 import { CLAUDE_CONFIG, CLAUDE_HOME, ClaudeProcess, prepareClaude, type ClaudeRuntime } from "./process";
 
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -143,6 +143,14 @@ export class ClaudeClient {
       let buffer = "";
       let emitted = false;
       let completed = false;
+      // The first safeguard stop names the real reason; the CLI's own retry is refused for other reasons.
+      let refusal: { model?: string; category?: string } | undefined;
+      const refused = (message: Record<string, unknown>) => {
+        const inner = object(message.message);
+        const details = object(inner.stop_details);
+        if (!refusal && !(message.stop_reason === "refusal" || inner.stop_reason === "refusal" || details.type === "refusal")) return null;
+        return new Error(claudeRefusalError(refusal ?? { model: request.model, category: text(details.category) || undefined }));
+      };
       for await (const chunk of process.chunks()) {
         buffer += chunk;
         if (buffer.length > 32 * 1024 * 1024) throw new Error("Claude 응답이 너무 큽니다.");
@@ -161,15 +169,18 @@ export class ClaudeClient {
             if (info.status === "rejected" || info.isUsingOverage === true) throw new Error(CLAUDE_LIMIT_ERROR);
           }
           if (message.type === "system" && message.subtype === "api_retry" && (message.error_status === 429 || message.error === "rate_limit")) throw new Error(CLAUDE_LIMIT_ERROR);
+          if (message.type === "system" && /^model_refusal/.test(text(message.subtype)) && !refusal) {
+            refusal = { model: text(message.original_model) || request.model, category: text(message.api_refusal_category) || undefined };
+          }
           if (message.type === "assistant" && message.error) {
             if (/rate_limit|billing/.test(text(message.error))) throw new Error(CLAUDE_LIMIT_ERROR);
-            throw new Error("Claude가 요청을 처리하지 못했습니다. 인증과 모델 접근 권한을 확인해 주세요. 유료 API로 전환하지 않았습니다.");
+            throw refused(message) ?? new Error("Claude가 요청을 처리하지 못했습니다. 인증과 모델 접근 권한을 확인해 주세요. 유료 API로 전환하지 않았습니다.");
           }
           if (message.type === "result") {
             if (message.is_error || message.subtype !== "success") {
               const detail = `${text(message.result)} ${JSON.stringify(message.errors ?? [])}`;
               if (/rate.?limit|usage.?limit|quota|credit|exceeded.*limit/i.test(detail)) throw new Error(CLAUDE_LIMIT_ERROR);
-              throw new Error("Claude 요청이 실패했습니다. 로그인과 모델 접근 권한을 확인해 주세요. 유료 API로 전환하지 않았습니다.");
+              throw refused(message) ?? new Error("Claude 요청이 실패했습니다. 로그인과 모델 접근 권한을 확인해 주세요. 유료 API로 전환하지 않았습니다.");
             }
             if (!emitted && text(message.result)) yield text(message.result);
             completed = true;

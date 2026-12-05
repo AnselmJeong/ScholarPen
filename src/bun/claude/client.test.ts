@@ -67,6 +67,15 @@ for (const scenario of ["quota", "overage", "retry-limit", "limit-result", "assi
   }
 });
 
+test("names a safeguard refusal and its first reason instead of blaming sign-in", async () => {
+  const { client, requests } = await fixture("refusal");
+  const error = await collect(client.stream({ ...request, model: "opus" })).then(() => null, (caught: Error) => caught);
+  expect(error?.message).toContain("Claude Opus 5.5의 안전장치가 이 요청을 막았습니다(생물학 위험 내용으로 판단)");
+  expect(error?.message).toContain("Sonnet");
+  expect(error?.message).not.toContain("인증");
+  expect((await requests()).filter(call => call.args?.includes("--print"))).toHaveLength(1);
+});
+
 for (const scenario of ["malformed", "crash", "truncated", "model-error"]) test(`surfaces ${scenario} and cleans request files`, async () => {
   const { client, home } = await fixture(scenario);
   await expect(collect(client.stream(request))).rejects.toThrow();

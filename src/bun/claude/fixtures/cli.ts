@@ -35,6 +35,14 @@ if (args.includes("--version")) {
   } else if (scenario === "assistant-error") {
     send({ type: "assistant", error: "rate_limit" });
     process.exitCode = 1;
+  } else if (scenario === "refusal") {
+    // As Claude Code 2.1 reports it: the safeguard stop, its own fallback refused in turn, a synthetic error message.
+    send({ type: "stream_event", event: { delta: { type: "text_delta", text: "{\"reply\":\"" } } });
+    send({ type: "system", subtype: "model_refusal_fallback", original_model: "claude-opus-5-5", fallback_model: "claude-opus-5", api_refusal_category: "bio" });
+    send({ type: "system", subtype: "model_refusal_no_fallback", original_model: "claude-opus-5-5", api_refusal_category: "reasoning_extraction" });
+    send({ type: "assistant", error: "invalid_request", message: { model: "<synthetic>", stop_reason: "refusal", stop_details: { type: "refusal", category: "reasoning_extraction" } } });
+    send({ type: "result", subtype: "success", is_error: true, stop_reason: "refusal", result: "API Error: safeguards flagged this message" });
+    process.exitCode = 1;
   } else {
     if (scenario !== "result-only") {
       send({ type: "stream_event", event: { delta: { type: "thinking_delta", thinking: "private" } } });
