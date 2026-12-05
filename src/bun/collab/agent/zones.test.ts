@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { OllamaMessage } from "../../../shared/rpc-types";
+import type { CitationMetadata, OllamaMessage } from "../../../shared/rpc-types";
+import type { DraftLibrary } from "./draft-citations";
 
 const dom = new Window();
 mock.module("electrobun/view", () => ({ Electroview: class { static defineRPC(options: unknown) { return options; } } }));
@@ -161,7 +162,7 @@ test("a draft reads the files its brief names and cites only works the project h
       return [{ token: "resources/ketamine.qmd", filePath: "/p/resources/ketamine.qmd", fileName: "ketamine.qmd",
         displayPath: "resources/ketamine.qmd", content: "Ketamine lifted mood within hours [@berman2000].", truncated: false }];
     },
-    citekeys: async () => new Set(["berman2000"]),
+    library: async () => draftLibrary("@article{berman2000, title = {Antidepressant effects of ketamine}, author = {Berman, R.}, year = {2000}}").library,
   });
   for (let i = 0; i < 200 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
 
@@ -176,7 +177,7 @@ test("a draft reads the files its brief names and cites only works the project h
   const parts = drafted.content.map((part: any) => part.type === "citation" ? `[${part.props.citekey}]` : part.text);
   // berman2000 is in references.bib, kim2021 in the author's notes; made2099 is neither.
   expect(parts).toEqual(["Berman showed a rapid effect ", "[berman2000]",
-    "[TODO: @made2099 not in references.bib]. We enrolled adults ", "[kim2021]", "."]);
+    "[TODO: @made2099 not in references.bib: the AI gave no details of this work]. We enrolled adults ", "[kim2021]", "."]);
   const thread = readThreads(session.ydoc.getMap(COLLAB_THREADS_MAP)).find((t) => t.meta.category === "draft")!;
   expect(thread.comments[0].text).toContain("from your notes and 1 source file.");
 });
@@ -261,6 +262,67 @@ test("a draft that stops part-way keeps what it wrote and clears its plan", asyn
   const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
   expect(blocks.some((block) => block.type === "aiPlaceholder")).toBe(false);
   expect(blocks.filter((block) => block.content?.[0]?.text === "The first paragraph.")).toHaveLength(1);
+});
+
+/** references.bib in memory, with CrossRef and OpenAlex answering from `works`. */
+function draftLibrary(initial: string, works: CitationMetadata[] = []) {
+  let bibtex = initial;
+  const saved: string[] = [];
+  const library: DraftLibrary = {
+    load: async () => bibtex,
+    save: async (next, expected) => {
+      if (expected !== bibtex) throw new Error("references.bib changed outside ScholarPen.");
+      bibtex = next;
+      saved.push(next);
+    },
+    resolveDOI: async (doi) => {
+      const work = works.find((item) => item.doi === doi);
+      if (!work) throw new Error(`CrossRef error: HTTP 404 for DOI ${doi}`);
+      return work;
+    },
+    searchTitle: async (title) => works.filter((work) => work.title.toLowerCase() === title.toLowerCase()),
+    otherBibliographies: async () => [],
+  };
+  return { library, saved, bibtex: () => bibtex };
+}
+
+test("a draft looks up the works it cites, adds them to references.bib first and cites them properly", async () => {
+  const duman: CitationMetadata = {
+    doi: "10.1001/archpsyc.1997.01830190015002", citekey: "duman1997a", title: "A molecular and cellular theory of depression",
+    authors: ["Duman, Ronald S."], year: 1997,
+    bibtex: "@article{duman1997a,\n  title = {A molecular and cellular theory of depression},\n  author = {Duman, Ronald S.},\n  year = {1997},\n  doi = {10.1001/archpsyc.1997.01830190015002}\n}",
+  };
+  const fake = draftLibrary("", [duman]);
+  let system = "";
+  let paragraphsWhenSaved = -1;
+  let session: any;
+  const draftedNow = () => {
+    const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+    const ids = blocks.map((block) => block.id);
+    return blocks.slice(ids.indexOf("m2") + 1, ids.indexOf("results")).filter((block) => block.type === "paragraph");
+  };
+  const save = fake.library.save;
+  fake.library.save = async (next, expected) => { paragraphsWhenSaved = draftedNow().length; await save(next, expected); };
+  session = await setup(async (messages) => {
+    system = messages[0].content as string;
+    if (system.includes("First plan the section")) return '{"paragraphs":["The neurotrophic turn"]}';
+    return "Chronic stress lowered BDNF [@duman1999; @kim2021].\n\n" +
+      '<cited_works>[{"key":"duman1999","title":"A molecular and cellular theory of depression","authors":["Duman, Ronald S."],"year":1997}]</cited_works>';
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages), { library: async () => fake.library });
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  expect(system).toContain("<cited_works>");
+  const [drafted] = draftedNow();
+  expect(drafted.content.map((part: any) => part.type === "citation" ? `[${part.props.citekey}]` : part.text))
+    .toEqual(["Chronic stress lowered BDNF ", "[duman1997a]", "[kim2021]", "."]);
+  expect(JSON.stringify(draftedNow())).not.toContain("cited_works");
+  expect(fake.bibtex()).toContain("@article{duman1997a,");
+  // The entry exists before the paragraph that cites it.
+  expect(paragraphsWhenSaved).toBe(0);
+  const thread = readThreads(session.ydoc.getMap(COLLAB_THREADS_MAP)).find((t) => t.meta.category === "draft")!;
+  expect(thread.comments[0].text).toContain("I added 1 cited work to references.bib after checking it: @duman1997a (doi:10.1001/archpsyc.1997.01830190015002).");
 });
 
 // An answer seen in the app: the model broke off its plan mid-way and wrote it again.

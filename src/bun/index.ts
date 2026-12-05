@@ -48,6 +48,7 @@ import { createFileHistoryStorage } from "./collab/history/store";
 import { Reviewer } from "./collab/agent/reviewer";
 import { ProjectWriting } from "./collab/project-writing";
 import { enqueueDraft, zoneEditMode } from "./collab/agent/zones";
+import { projectDraftLibrary } from "./collab/agent/draft-citations";
 import { assistantEditRules, runAssistantEdit } from "./collab/agent/assistant-edit";
 import { setDocumentEditGuide } from "./agent/document-edit-guide";
 import { parseBibtexCitekeys } from "../shared/bibtex-utils";
@@ -694,7 +695,7 @@ async function main() {
         citationAuditMarkReviewed: ({ projectPath, document, key, fingerprint }) =>
           citationAudits.markReviewed(projectPath, document, key, fingerprint),
         collabDraftSection: async ({ docKey, blockId, brief }) => {
-          await enqueueDraft(collabAgent, docKey, blockId, completeWithSettings, { brief, citekeys: projectCitekeys });
+          await enqueueDraft(collabAgent, docKey, blockId, completeWithSettings, { brief, library: projectDraftLibrary });
         },
         assistantEditDocument: (request) => runAssistantEdit(collabAgent, request, { citekeys: projectCitekeys }),
         collabHistoryList: ({ docKey }) => collabHistory.list(docKey),

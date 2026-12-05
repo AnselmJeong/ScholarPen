@@ -417,6 +417,29 @@ export function buildDoiCitationInsertionPlan(
   return appendWithUniqueCitekey(bibtex, existing.entries, candidate);
 }
 
+/**
+ * Merge one BibTeX entry taken from elsewhere (another bibliography, a DOI
+ * lookup) into a bibliography: an entry with a DOI goes through
+ * `buildDoiCitationInsertionPlan`; one without is matched by title, first
+ * author and year, else appended under a citekey no other entry uses.
+ */
+export function buildBibtexEntryInsertionPlan(bibtex: string, entryBibtex: string): DoiCitationInsertionPlan {
+  const parsed = parseBibtexEntries(entryBibtex);
+  if (parsed.issues.length > 0 || parsed.entries.length !== 1) {
+    throw new Error("The entry is not exactly one valid BibTeX entry.");
+  }
+  const candidate = parsed.entries[0];
+  const doi = normalizeDoi(candidate.fields.doi);
+  if (doi) return buildDoiCitationInsertionPlan(bibtex, entryBibtex, doi);
+  const existing = parseBibtexEntries(bibtex);
+  if (existing.issues.length > 0) {
+    throw new Error(formatFirstParseIssue("Existing BibTeX cannot be updated", existing.issues));
+  }
+  const same = existing.entries.find((entry) => entriesShareTitleAuthorYear(entry, candidate));
+  if (same) return { bibtex, citekey: same.citekey, changed: false };
+  return appendWithUniqueCitekey(bibtex, existing.entries, candidate);
+}
+
 function appendWithUniqueCitekey(
   bibtex: string,
   existingEntries: BibtexEntry[],

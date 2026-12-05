@@ -14,6 +14,8 @@ import { AI_PLACEHOLDER_TYPE } from "../../../shared/collab/ai-placeholder";
 import { withAIAuthored } from "../../../shared/collab/ai-authorship";
 import { clip, referenceContext } from "./prompts";
 import { resolveMentionedFiles, type MentionedFileContext } from "../../agent/mention-resolver";
+import { fitLibrary } from "./bulk-sources";
+import { CITED_WORKS_PROTOCOL, DraftCitations, splitCitedWorks, type CitedWork, type DraftLibrary } from "./draft-citations";
 
 /** Maps a block's zone to how AI edits may land there. */
 export function zoneEditMode(session: CollabSession, blockId: string): EditMode {
@@ -40,9 +42,9 @@ function citedKeys(text: string): string[] {
  * One drafted paragraph as ProseMirror inline content, with [@key] turned into
  * citation nodes and its text marked as AI-written. With `citekeys`, a key not
  * in it is written as a [TODO] note instead, so a draft never cites a work the
- * project does not have.
+ * project does not have; `notes` says what the AI cited under that key.
  */
-export function paragraphContent(schema: Schema, text: string, citekeys?: ReadonlySet<string> | null): PMNode[] {
+export function paragraphContent(schema: Schema, text: string, citekeys?: ReadonlySet<string> | null, notes?: ReadonlyMap<string, string>): PMNode[] {
   const nodes: PMNode[] = [];
   const prose = (value: string) => nodes.push(schema.text(value, withAIAuthored(schema)));
   let cursor = 0;
@@ -56,7 +58,7 @@ export function paragraphContent(schema: Schema, text: string, citekeys?: Readon
       if (citekeys && !citekeys.has(key.trim())) unknown.push(key.trim());
       else nodes.push(schema.nodes.citation.create({ citekey: key.trim(), locator: locator.join(",").trim() }));
     }
-    if (unknown.length) prose(`[TODO: ${unknown.map((key) => `@${key}`).join(", ")} not in references.bib]`);
+    if (unknown.length) prose(unknown.map((key) => `[TODO: @${key} not in references.bib${notes?.get(key) ? `: ${notes.get(key)}` : ""}]`).join(" "));
     cursor = (match.index ?? 0) + match[0].length;
   }
   const rest = text.slice(cursor);
@@ -64,11 +66,15 @@ export function paragraphContent(schema: Schema, text: string, citekeys?: Readon
   return nodes;
 }
 
-/** What a draft works from besides the section: the author's request and the project files it names. */
+/** What a draft works from besides the section: the author's request, the project files it names and references.bib. */
 interface DraftInputs {
   brief: string;
   references: MentionedFileContext[];
+  /** references.bib as one line per work (fitted to a budget), or null when it cannot be read. */
+  library?: string[] | null;
 }
+
+const LIBRARY_BUDGET = 8000;
 
 function draftSystem(inputs: DraftInputs) {
   const sources = inputs.references.length > 0;
@@ -80,7 +86,11 @@ function draftSystem(inputs: DraftInputs) {
       : "") +
     `Use only facts in the notes, the brief${sources ? ", the project references" : ""} and the rest of the manuscript; ` +
     "when something is missing, write a clearly marked placeholder such as [TODO: sample size]. " +
-    `Cite only in the form [@citekey], copying keys exactly as they appear in the notes${sources ? " or the project references" : ""}; never invent citations or keys. ` +
+    (inputs.library
+      ? "Cite only in the form [@citekey] or [@a; @b, p. 3]. Prefer works in library (the project's references.bib) and copy their citekeys exactly. " +
+        `You may also cite a work the notes${sources ? " or the project references" : ""} cite, with the key they use, or another real work you know well under a short key such as duman1999. ` +
+        "Never invent a work, a finding or a DOI. "
+      : `Cite only in the form [@citekey], copying keys exactly as they appear in the notes${sources ? " or the project references" : ""}; never invent citations or keys. `) +
     "Match the voice and terminology of the rest of the manuscript. " +
     AI_WRITING_STYLE;
 }
@@ -89,6 +99,7 @@ function sectionInput(title: string, inputs: DraftInputs, notes: string, context
   return referenceContext(inputs.references) +
     `<section_title>${title}</section_title>\n\n` +
     (inputs.brief ? `<author_brief>\n${inputs.brief}\n</author_brief>\n\n` : "") +
+    (inputs.library ? `<library source="references.bib">\n${inputs.library.join("\n") || "(empty)"}\n</library>\n\n` : "") +
     `<notes>\n${notes || "(no notes yet)"}\n</notes>\n\n` +
     `<rest_of_manuscript reference_only="true">\n${context}\n</rest_of_manuscript>`;
 }
@@ -106,19 +117,21 @@ function planMessages(title: string, inputs: DraftInputs, notes: string, context
 function sectionMessages(title: string, inputs: DraftInputs, notes: string, context: string): OllamaMessage[] {
   const system = draftSystem(inputs) + "\n\n" +
     `Write the whole section now as finished paragraphs (1 to ${MAX_DRAFT_PARAGRAPHS}), separated by blank lines. ` +
-    "Return only the section's prose: no heading, no plan, no JSON, no commentary.";
+    "Return only the section's prose: no heading, no plan, no JSON, no commentary." +
+    (inputs.library ? ` ${CITED_WORKS_PROTOCOL}` : "");
   return [{ role: "system", content: system }, { role: "user", content: sectionInput(title, inputs, notes, context) }];
 }
 
 /** Asked again after an answer held no usable prose. */
-const PROSE_ONLY = "Answer with the finished prose itself: no JSON, no plan or outline, no labels, no remarks about the task.";
+const PROSE_ONLY = "Answer with the finished prose itself: no plan or outline, no labels, no remarks about the task, and no JSON except a <cited_works> block where one is asked for.";
 
 /** One call per planned paragraph, written in order. */
 function paragraphMessages(title: string, inputs: DraftInputs, notes: string, context: string, plan: string[], index: number, written: string[]): OllamaMessage[] {
   const system = draftSystem(inputs) + "\n\n" +
     `Write paragraph ${index + 1} of ${plan.length} of this section, following its plan. ` +
     "Continue naturally from the paragraphs already written and leave the topics of later paragraphs to them. " +
-    "Return only this one paragraph: no heading, no list, no commentary.";
+    "Return only this one paragraph: no heading, no list, no commentary." +
+    (inputs.library ? ` ${CITED_WORKS_PROTOCOL}` : "");
   const user = sectionInput(title, inputs, notes, context) + "\n\n" +
     `<section_plan>\n${plan.map((intent, i) => `${i + 1}. ${intent}`).join("\n")}\n</section_plan>\n\n` +
     (written.length ? `<written_so_far>\n${written.join("\n\n")}\n</written_so_far>\n\n` : "") +
@@ -204,19 +217,24 @@ export function draftProse(output: string): string[] {
     .filter((text) => text && isProse(text));
 }
 
-/** Prose from one call, asking once more when the answer held none; empty when the second answer holds none either. */
+/**
+ * Prose from one call and the works it lists after the prose, asking once
+ * more when the answer held no prose; no paragraphs when the second answer
+ * holds none either.
+ */
 async function proseFrom(
   complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
   messages: OllamaMessage[],
   signal: AbortSignal,
-) {
+): Promise<{ paragraphs: string[]; works: CitedWork[] }> {
   for (const retry of [false, true]) {
     const asked = retry ? messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${PROSE_ONLY}` } : message) : messages;
-    const paragraphs = draftProse(await complete(asked, signal));
+    const { prose, works } = splitCitedWorks(await complete(asked, signal));
     if (signal.aborted) throw new Error("Cancelled");
-    if (paragraphs.length) return paragraphs;
+    const paragraphs = draftProse(prose);
+    if (paragraphs.length) return { paragraphs, works };
   }
-  return [];
+  return { paragraphs: [], works: [] };
 }
 
 const NO_PROSE = "The AI answered without usable prose, so nothing was inserted. Try drafting again, or switch the AI model in Settings.";
@@ -228,8 +246,12 @@ export interface DraftOptions {
   brief?: string;
   /** Reads the project files the brief @-mentions. */
   resolveReferences?: (brief: string, projectPath: string) => Promise<MentionedFileContext[]>;
-  /** The project's citekeys (references.bib), or null when they cannot be read and citations go unchecked. */
-  citekeys?: (projectPath: string) => Promise<ReadonlySet<string> | null>;
+  /**
+   * The project's bibliography: references.bib, where works the draft cites
+   * are added once verified. Without it (or when references.bib cannot be
+   * read) citations go unchecked.
+   */
+  library?: (projectPath: string) => Promise<DraftLibrary>;
 }
 
 const mentionedFiles = (brief: string, projectPath: string) =>
@@ -258,12 +280,13 @@ export async function enqueueDraft(
   const title = section.heading.node.firstChild?.textContent.trim() ?? "Section";
   const brief = (options.brief ?? zone.brief ?? "").trim();
   const references = brief ? await (options.resolveReferences ?? mentionedFiles)(brief, session.projectPath) : [];
-  const citekeys = await (options.citekeys?.(session.projectPath) ?? Promise.resolve(null)).catch(() => null);
+  const source = await options.library?.(session.projectPath).catch(() => null) ?? null;
+  const bibtex = source ? await source.load().catch(() => null) : null;
   return agent.enqueue(attachment, { kind: "draft", label: title, blockId: section.heading.id },
     (job, att, signal) => runDraft(att, section.heading!.id, async (messages, callSignal) => {
       const policy = await agent.policyFor(att.session, "structural", "draft");
       return complete(messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${policy}` } : message), callSignal);
-    }, signal, (detail) => agent.reportProgress(job, detail), { brief, references }, citekeys));
+    }, signal, (detail) => agent.reportProgress(job, detail), { brief, references }, source && bibtex !== null ? { source, bibtex } : null));
 }
 
 /** Ids of a drafting job's placeholders still in the document, in order. */
@@ -290,8 +313,8 @@ async function runDraft(
   complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
   signal: AbortSignal,
   progress: (detail: string) => void,
-  inputs: DraftInputs,
-  projectCitekeys: ReadonlySet<string> | null,
+  given: DraftInputs,
+  library: { source: DraftLibrary; bibtex: string } | null,
 ) {
   const { session } = attachment;
   let doc = readDoc(session);
@@ -305,7 +328,16 @@ async function runDraft(
     clip(readableText(doc, last.pos + last.node.nodeSize, doc.content.size), 2000, "start");
   const title = section.heading.node.firstChild?.textContent ?? "";
   // A key the author wrote in the notes stands even before it reaches references.bib.
-  const citekeys = projectCitekeys ? new Set([...projectCitekeys, ...citedKeys(notes)]) : null;
+  const authorKeys = new Set(citedKeys(notes));
+  const citations = library ? new DraftCitations(library.source, library.bibtex, authorKeys, signal, progress) : null;
+  const inputs: DraftInputs = library
+    ? { ...given, library: fitLibrary(library.bibtex, LIBRARY_BUDGET, authorKeys, `${given.brief}\n${notes}`).entries }
+    : given;
+  /** A drafted paragraph as content, its citations first mapped to references.bib (adding the works that can be verified). */
+  const settled = async (text: string, works: CitedWork[]) => {
+    const final = citations ? await citations.settle(text, works) : text;
+    return { text: final, content: paragraphContent(schema, final, citations?.citekeys ?? null, citations?.unresolved) };
+  };
   const schema = session.schema;
   attachment.presence.claim(headingId, "drafting");
   progress("Planning the section");
@@ -328,13 +360,14 @@ async function runDraft(
   if (!plan) {
     // No plan could be read: never insert that answer (it may be a broken plan); write the section in one call.
     progress("Writing the section");
-    const paragraphs = await proseFrom(complete, sectionMessages(title, inputs, notes, context), signal);
+    const { paragraphs, works } = await proseFrom(complete, sectionMessages(title, inputs, notes, context), signal);
     if (paragraphs.length === 0) throw new Error(NO_PROSE);
-    const blocks = paragraphs.map((text) => {
+    const blocks: PMNode[] = [];
+    for (const text of paragraphs) {
       const id = randomUUID();
       ids.push(id);
-      return schema.nodes.blockContainer.create({ id }, [schema.nodes.paragraph.create(null, paragraphContent(schema, text, citekeys))]);
-    });
+      blocks.push(schema.nodes.blockContainer.create({ id }, [schema.nodes.paragraph.create(null, (await settled(text, works)).content)]));
+    }
     const at = insertionPoint();
     writeTopLevel(session, doc.replace(at, at, new Slice(Fragment.from(blocks), 0, 0)), AI_ORIGIN);
   } else {
@@ -363,23 +396,25 @@ async function runDraft(
         progress(`Writing paragraph ${position + 1} of ${intents.length}`);
         const placeholder = topLevel(doc, id)!;
         writeBlock(session, schema.nodes.blockContainer.create({ id }, [schema.nodes[AI_PLACEHOLDER_TYPE].create({ ...placeholder.node.firstChild!.attrs, state: "writing" })]), AI_META_ORIGIN);
-        const text = (await proseFrom(complete, paragraphMessages(title, inputs, notes, context, intents, position, written), signal)).join(" ");
+        const answer = await proseFrom(complete, paragraphMessages(title, inputs, notes, context, intents, position, written), signal);
+        // Works it cites are added to references.bib before the paragraph that cites them is written.
+        const drafted = answer.paragraphs.length ? await settled(answer.paragraphs.join(" "), answer.works) : null;
         doc = readDoc(session);
         const current = topLevel(doc, id);
         if (!current) continue; // dropped while it was being written
         // The placeholder goes (not undoable); the paragraph arrives in its place as an AI edit, so undo removes it cleanly.
         writeTopLevel(session, doc.replace(current.pos, current.pos + current.node.nodeSize, Slice.empty), AI_META_ORIGIN);
-        if (!text) {
+        if (!drafted) {
           // Left out rather than filled with whatever came back; later paragraphs see a plan without it.
           skipped.push(intents[position]);
           continue;
         }
         doc = readDoc(session);
         const paragraphId = randomUUID();
-        const paragraph = schema.nodes.blockContainer.create({ id: paragraphId }, [schema.nodes.paragraph.create(null, paragraphContent(schema, text, citekeys))]);
+        const paragraph = schema.nodes.blockContainer.create({ id: paragraphId }, [schema.nodes.paragraph.create(null, drafted.content)]);
         writeTopLevel(session, doc.replace(current.pos, current.pos, new Slice(Fragment.from(paragraph), 0, 0)), AI_ORIGIN);
         ids.push(paragraphId);
-        written.push(text);
+        written.push(drafted.text);
         writtenIntents.push(intents[position]);
       }
     } finally {
@@ -403,6 +438,13 @@ async function runDraft(
       (inputs.references.length ? ` and ${inputs.references.length} source file${inputs.references.length === 1 ? "" : "s"}. ` : ". ") +
       (skipped.length
         ? `I left out ${skipped.length} planned paragraph${skipped.length === 1 ? "" : "s"} that came back without usable prose: ${skipped.map((intent) => `“${intent}”`).join("; ")}. `
+        : "") +
+      (citations?.added.length
+        ? `I added ${citations.added.length} cited work${citations.added.length === 1 ? "" : "s"} to references.bib after checking ${citations.added.length === 1 ? "it" : "them"}: ` +
+          `${citations.added.map((work) => `@${work.citekey} (${work.doi ? `doi:${work.doi}` : `from ${work.from}`})`).join("; ")}. `
+        : "") +
+      (citations?.unresolved.size
+        ? `${citations.unresolved.size} cited work${citations.unresolved.size === 1 ? "" : "s"} could not be verified; ${citations.unresolved.size === 1 ? "its" : "their"} [TODO] says what I cited. `
         : "") +
       "Check the facts and any [TODO] placeholders; reply with @AI to have me revise.",
       { agent: SCHOLARPEN_AI.id, assignee: "me", status: "proposed", blockId: ids[0], category: "draft" });

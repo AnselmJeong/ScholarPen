@@ -14,6 +14,7 @@ import type { MentionedFileContext } from "../../agent/mention-resolver";
 import { buildDoiCitationInsertionPlan, normalizeDoi, parseBibtexEntries } from "../../../shared/bibtex-utils";
 import { DOI_KEY, findCitations, rewriteCitations } from "./citation-edits";
 import { fitLibrary, fitProjectTexts, type BulkSources, type CitationCandidate, type ProjectText } from "./bulk-sources";
+import { sameTitle } from "./draft-citations";
 import { protectedRewritePreview } from "../../../shared/ai-text-protection";
 import { DEFAULT_EDIT_LEVEL, EDIT_LEVEL_MAX_CHANGE, editLevelExceeded, editLevelLabel, type EditLevel } from "../../../shared/collab/writing";
 import { recordRevision, REVISIONS_MAP, type RevisionEntry } from "../../../shared/collab/revision-log";
@@ -127,16 +128,6 @@ export interface BulkCommentDeps {
 
 interface ReferenceAddition { doi: string; citekey: string; bibtex: string; title: string; authors: string[]; year: number; venue?: string }
 interface CitationPlan { edits: Map<string, string>; citekeys: Set<string>; additions: ReferenceAddition[]; dropped: string[] }
-
-function titleWords(title: string) {
-  return new Set(title.toLowerCase().normalize("NFKD").match(/[\p{L}\p{N}]{3,}/gu) ?? []);
-}
-/** A DOI the model remembered must belong to the work it named. */
-function sameTitle(claimed: string, actual: string) {
-  const a = titleWords(claimed), b = titleWords(actual);
-  const shared = [...a].filter(word => b.has(word)).length;
-  return shared >= Math.min(2, a.size, b.size) && shared >= 0.7 * Math.min(a.size, b.size) && shared > 0;
-}
 
 /**
  * Maps every cited key in the edits to references.bib: library keys are kept,
