@@ -418,9 +418,10 @@ body {
 }
 
 /* ── AI co-author ───────────────────────────────────────────────────────── */
-/* Blocks the AI changed directly (not as a suggestion) carry a violet gutter. */
-.bn-editor .sp-ai-edited > .bn-block > .bn-block-content,
-.bn-editor .sp-ai-edited > .bn-block-content {
+/* Blocks the AI changed directly (not as a suggestion) in the last day carry a violet gutter, shown only in the
+   "AI-written text" view: in the plain view it ran beside every drafted paragraph. */
+.sp-show-ai-authorship .bn-editor .sp-ai-edited > .bn-block > .bn-block-content,
+.sp-show-ai-authorship .bn-editor .sp-ai-edited > .bn-block-content {
   box-shadow: inset 2px 0 0 rgba(124, 58, 237, 0.55);
   padding-left: 6px;
 }

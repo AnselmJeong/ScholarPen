@@ -8,7 +8,10 @@ export const AI_EDITS_MAP = "aiEdits";
 const HIGHLIGHT_MS = 24 * 60 * 60 * 1000;
 const key = new PluginKey<DecorationSet>("scholarpen-ai-edit-highlight");
 
-/** Marks blocks the AI edited directly in the last day with a violet gutter. */
+/**
+ * Marks blocks the AI edited directly in the last day (`sp-ai-edited`); the
+ * violet gutter shows only in the "AI-written text" view (global.css).
+ */
 export const AIEditHighlightExtension = createExtension(({ options }: ExtensionOptions<{ edits: Y.Map<{ at: number }> }>) => {
   const build = (doc: Parameters<typeof DecorationSet.create>[0]) => {
     const cutoff = Date.now() - HIGHLIGHT_MS;
@@ -17,7 +20,8 @@ export const AIEditHighlightExtension = createExtension(({ options }: ExtensionO
       if (node.type.name !== "blockContainer") return true;
       const edit = options.edits.get(node.attrs.id);
       if (edit && edit.at > cutoff) {
-        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "sp-ai-edited", title: "Edited by ScholarPen AI" }));
+        // No title: a tooltip on every hover over a drafted paragraph was as distracting as the line.
+        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "sp-ai-edited" }));
       }
       return true;
     });
