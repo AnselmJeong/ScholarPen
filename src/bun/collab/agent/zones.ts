@@ -96,11 +96,22 @@ function sectionInput(title: string, inputs: DraftInputs, notes: string, context
 /** First call: the section's paragraphs as a plan, one line each, shown in the document before any text is written. */
 function planMessages(title: string, inputs: DraftInputs, notes: string, context: string): OllamaMessage[] {
   const system = draftSystem(inputs) + "\n\n" +
-    `First plan the section. Decide the paragraphs it needs (1 to ${MAX_DRAFT_PARAGRAPHS}) and, for each, say in one short sentence what it will say, ` +
-    "in the language you will write the section in; the author reads this plan while you write. " +
-    'Return only JSON: {"paragraphs":[{"intent":"…"}]}';
+    `First plan the section. Decide the paragraphs it needs (1 to ${MAX_DRAFT_PARAGRAPHS}) and, for each, say in one short sentence ` +
+    "(at most 25 words) what it will say, in the language you will write the section in; the author reads this plan while you write. " +
+    'Return only JSON, with nothing before or after it: {"paragraphs":[{"intent":"…"}]}';
   return [{ role: "system", content: system }, { role: "user", content: sectionInput(title, inputs, notes, context) }];
 }
+
+/** When no plan can be read: the whole section in one call. */
+function sectionMessages(title: string, inputs: DraftInputs, notes: string, context: string): OllamaMessage[] {
+  const system = draftSystem(inputs) + "\n\n" +
+    `Write the whole section now as finished paragraphs (1 to ${MAX_DRAFT_PARAGRAPHS}), separated by blank lines. ` +
+    "Return only the section's prose: no heading, no plan, no JSON, no commentary.";
+  return [{ role: "system", content: system }, { role: "user", content: sectionInput(title, inputs, notes, context) }];
+}
+
+/** Asked again after an answer held no usable prose. */
+const PROSE_ONLY = "Answer with the finished prose itself: no JSON, no plan or outline, no labels, no remarks about the task.";
 
 /** One call per planned paragraph, written in order. */
 function paragraphMessages(title: string, inputs: DraftInputs, notes: string, context: string, plan: string[], index: number, written: string[]): OllamaMessage[] {
@@ -115,33 +126,100 @@ function paragraphMessages(title: string, inputs: DraftInputs, notes: string, co
   return [{ role: "system", content: system }, { role: "user", content: user }];
 }
 
-/** The planned paragraphs, or null when the model returned prose instead of a plan. */
-export function parseDraftPlan(output: string): string[] | null {
-  const text = output.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(text.slice(start, end + 1)) as { paragraphs?: unknown };
-    if (!Array.isArray(parsed.paragraphs)) return null;
-    const intents = parsed.paragraphs
-      .map((item) => typeof item === "string" ? item : typeof (item as { intent?: unknown })?.intent === "string" ? (item as { intent: string }).intent : "")
-      .map((intent) => intent.replace(/\s+/g, " ").trim())
-      .filter(Boolean)
-      .slice(0, MAX_DRAFT_PARAGRAPHS);
-    return intents.length ? intents : null;
-  } catch {
-    return null;
+const withoutReasoning = (output: string) => output.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "");
+
+/** Index of the brace closing the object that opens at `start`, or -1 (strings and escapes respected). */
+function objectEnd(text: string, start: number) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return i;
   }
+  return -1;
 }
 
-/** Drafted prose split into paragraphs (headings and model reasoning dropped). */
-function proseParagraphs(output: string) {
-  return output.replace(/<think>[\s\S]*?<\/think>/g, "")
-    .split(/\n\s*\n/)
-    .map((text) => text.replace(/^#+\s.*$/gm, "").replace(/\s+/g, " ").trim())
-    .filter(Boolean);
+/**
+ * The planned paragraphs, or null when no plan can be read. A model may break
+ * off a plan and start it again in the same answer ("I'll produce the plan
+ * again…"), so this reads every JSON object in the answer and takes the last
+ * one that is a plan.
+ */
+export function parseDraftPlan(output: string): string[] | null {
+  const text = withoutReasoning(output);
+  let plan: string[] | null = null;
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    const end = objectEnd(text, start);
+    if (end < 0) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(text.slice(start, end + 1)); } catch { continue; }
+    const paragraphs = (parsed as { paragraphs?: unknown } | null)?.paragraphs;
+    if (Array.isArray(paragraphs)) {
+      const intents = paragraphs
+        .map((item) => typeof item === "string" ? item : typeof (item as { intent?: unknown })?.intent === "string" ? (item as { intent: string }).intent : "")
+        .map((intent) => intent.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .slice(0, MAX_DRAFT_PARAGRAPHS);
+      if (intents.length) plan = intents;
+    }
+    start = end; // objects inside this one are part of it
+  }
+  return plan;
 }
+
+/** JSON or JSON fragments: `{…`, `[{…`, `["…`, or a plan's keys anywhere. A citation (`[@key]`) or `[TODO: …]` may open prose. */
+const STRUCTURED = /^(?:\{|\[\s*[{["])|"(?:intent|paragraphs?)"\s*:/;
+/** "Paragraph 2:" or "**Paragraph 2 of 4**" before the text itself. */
+const LABEL = /^(?:\*\*)?(?:paragraph|para\.)\s*\d+(?:\s*(?:of|\/)\s*\d+)?\s*[:.)\-–—]?(?:\*\*)?\s*/i;
+/** Remarks about the task ("Here is the paragraph:", "I'll produce the plan again…") rather than the text. */
+const REMARK = /^(?:here(?:'s| is| are)\b|below (?:is|are)\b|i'll\b|i will (?:now )?(?:write|produce|draft|provide|redo|rewrite|keep|return|give)\b|let me\b|sure\b|certainly\b|okay\b|ok\b|note:)/i;
+const ABOUT_THE_TASK = /\b(?:paragraphs?|plan|drafts?|json|format|requested|again|below)\b/i;
+const REFUSAL = /^(?:i(?:'m| am) (?:sorry|unable|not able)|i can(?:not|'t)|sorry[,.]|unfortunately,? i\b)/i;
+
+function isProse(text: string) {
+  if (!/\p{L}/u.test(text) || STRUCTURED.test(text)) return false;
+  if (REMARK.test(text) && ABOUT_THE_TASK.test(text) && text.length < 400) return false;
+  if (REFUSAL.test(text) && text.length < 600) return false;
+  // A short line ending in a colon introduces something ("다음은 문단입니다:") rather than saying it.
+  return !(text.endsWith(":") && text.length < 160);
+}
+
+/**
+ * The paragraphs of drafted prose that can go into the manuscript. Headings,
+ * code fences, model reasoning, JSON, plans and remarks about the task are
+ * dropped, so a model that answers with anything but prose inserts nothing.
+ */
+export function draftProse(output: string): string[] {
+  return withoutReasoning(output)
+    .replace(/^\s*```.*$/gm, "")
+    .split(/\n\s*\n/)
+    .map((text) => text.replace(/^#+\s.*$/gm, "").replace(/\s+/g, " ").trim().replace(LABEL, "").trim())
+    .filter((text) => text && isProse(text));
+}
+
+/** Prose from one call, asking once more when the answer held none; empty when the second answer holds none either. */
+async function proseFrom(
+  complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
+  messages: OllamaMessage[],
+  signal: AbortSignal,
+) {
+  for (const retry of [false, true]) {
+    const asked = retry ? messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${PROSE_ONLY}` } : message) : messages;
+    const paragraphs = draftProse(await complete(asked, signal));
+    if (signal.aborted) throw new Error("Cancelled");
+    if (paragraphs.length) return paragraphs;
+  }
+  return [];
+}
+
+const NO_PROSE = "The AI answered without usable prose, so nothing was inserted. Try drafting again, or switch the AI model in Settings.";
 
 const MAX_DRAFT_PARAGRAPHS = 8;
 
@@ -202,7 +280,9 @@ function placeholdersOf(doc: PMNode, draftId: string) {
  * the plan appears in place as placeholder blocks; each placeholder is then
  * written in turn and replaced by its paragraph. The author may reword or
  * drop a placeholder that is still waiting; the AI follows what it then says.
- * A model that answers the plan with prose gets that prose inserted at once.
+ * When no plan can be read, the section is written in one call instead. The
+ * plan answer itself never reaches the document, and every answer is checked
+ * by `draftProse` first: one with no prose is asked again once, then left out.
  */
 async function runDraft(
   attachment: Attachment,
@@ -243,10 +323,13 @@ async function runDraft(
   };
 
   const ids: string[] = [];
+  /** Planned paragraphs that came back without prose, left out. */
+  const skipped: string[] = [];
   if (!plan) {
-    // No plan: the answer is the draft itself.
-    const paragraphs = proseParagraphs(planned);
-    if (paragraphs.length === 0) throw new Error("The model returned no text.");
+    // No plan could be read: never insert that answer (it may be a broken plan); write the section in one call.
+    progress("Writing the section");
+    const paragraphs = await proseFrom(complete, sectionMessages(title, inputs, notes, context), signal);
+    if (paragraphs.length === 0) throw new Error(NO_PROSE);
     const blocks = paragraphs.map((text) => {
       const id = randomUUID();
       ids.push(id);
@@ -280,15 +363,17 @@ async function runDraft(
         progress(`Writing paragraph ${position + 1} of ${intents.length}`);
         const placeholder = topLevel(doc, id)!;
         writeBlock(session, schema.nodes.blockContainer.create({ id }, [schema.nodes[AI_PLACEHOLDER_TYPE].create({ ...placeholder.node.firstChild!.attrs, state: "writing" })]), AI_META_ORIGIN);
-        const output = await complete(paragraphMessages(title, inputs, notes, context, intents, position, written), signal);
-        if (signal.aborted) throw new Error("Cancelled");
-        const text = proseParagraphs(output).join(" ");
+        const text = (await proseFrom(complete, paragraphMessages(title, inputs, notes, context, intents, position, written), signal)).join(" ");
         doc = readDoc(session);
         const current = topLevel(doc, id);
         if (!current) continue; // dropped while it was being written
-        if (!text) throw new Error("The model returned no text.");
         // The placeholder goes (not undoable); the paragraph arrives in its place as an AI edit, so undo removes it cleanly.
         writeTopLevel(session, doc.replace(current.pos, current.pos + current.node.nodeSize, Slice.empty), AI_META_ORIGIN);
+        if (!text) {
+          // Left out rather than filled with whatever came back; later paragraphs see a plan without it.
+          skipped.push(intents[position]);
+          continue;
+        }
         doc = readDoc(session);
         const paragraphId = randomUUID();
         const paragraph = schema.nodes.blockContainer.create({ id: paragraphId }, [schema.nodes.paragraph.create(null, paragraphContent(schema, text, citekeys))]);
@@ -302,7 +387,10 @@ async function runDraft(
       undo.captureTimeout = captureTimeout;
       removePlaceholders(session, draftId);
     }
-    if (!ids.length) return;
+    if (!ids.length) {
+      if (skipped.length) throw new Error(NO_PROSE);
+      return; // the author dropped the whole plan
+    }
   }
 
   session.ydoc.transact(() => {
@@ -313,6 +401,9 @@ async function runDraft(
     const threadId = createThread(threads, AI_USER_ID,
       `I drafted ${ids.length} paragraph${ids.length === 1 ? "" : "s"} from your notes` +
       (inputs.references.length ? ` and ${inputs.references.length} source file${inputs.references.length === 1 ? "" : "s"}. ` : ". ") +
+      (skipped.length
+        ? `I left out ${skipped.length} planned paragraph${skipped.length === 1 ? "" : "s"} that came back without usable prose: ${skipped.map((intent) => `“${intent}”`).join("; ")}. `
+        : "") +
       "Check the facts and any [TODO] placeholders; reply with @AI to have me revise.",
       { agent: SCHOLARPEN_AI.id, assignee: "me", status: "proposed", blockId: ids[0], category: "draft" });
     anchorThread(session, ids[0], threadId, AI_META_ORIGIN);

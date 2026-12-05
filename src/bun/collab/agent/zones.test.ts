@@ -20,7 +20,7 @@ const { blocksToYDoc, yDocToBlocks } = await import("@blocknote/core/yjs");
 const Y = await import("yjs");
 const { CollabRegistry } = await import("../registry");
 const { CollabAgent } = await import("./agent");
-const { zoneEditMode, enqueueDraft, paragraphContent } = await import("./zones");
+const { zoneEditMode, enqueueDraft, paragraphContent, parseDraftPlan, draftProse } = await import("./zones");
 const { readDoc, findBlock, blockContent, anchorThread, threadRange, topLevel, writeBlock, writeTopLevel } = await import("./doc-model");
 const { Slice } = await import("prosemirror-model");
 const { schemaToSpecJSON } = await import("../../../shared/collab/schema-spec");
@@ -261,6 +261,112 @@ test("a draft that stops part-way keeps what it wrote and clears its plan", asyn
   const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
   expect(blocks.some((block) => block.type === "aiPlaceholder")).toBe(false);
   expect(blocks.filter((block) => block.content?.[0]?.text === "The first paragraph.")).toHaveLength(1);
+});
+
+// An answer seen in the app: the model broke off its plan mid-way and wrote it again.
+const RESTARTED_PLAN = '{"paragraphs":[{"intent":"케타민이 지연된 항우울 효과에서 빠른 효과로 관심을 옮긴 과정을 설명하고, 그 전환이 정신약리학 연구의 시간 척도를 어떻게 바꾸었는지 Berman 등의 연구를 들어 길게 서술한다"},{"intent":"고전적 환각제와 케타민의 차이를 비교하며 NMDA 길항' +
+  "\n\nI'll produce the plan again, keeping it to the brief JSON format requested.\n\n" +
+  '```json\n{"paragraphs":[{"intent":"케타민이 빠른 항우울 효과로 관심을 옮긴 과정"},{"intent":"케타민과 고전적 환각제의 차이"}]}\n```';
+
+test("a plan the model broke off and wrote again is read from its last version", () => {
+  expect(parseDraftPlan(RESTARTED_PLAN)).toEqual(["케타민이 빠른 항우울 효과로 관심을 옮긴 과정", "케타민과 고전적 환각제의 차이"]);
+  expect(parseDraftPlan('<think>{"paragraphs":["draft"]}</think>{"paragraphs":["One", {"intent":" Two "}]}')).toEqual(["One", "Two"]);
+  expect(parseDraftPlan('{"paragraphs":[{"intent":"cut off')).toBeNull();
+  expect(parseDraftPlan("We enrolled 40 adults {n = 40}.")).toBeNull();
+});
+
+test("only prose reaches the manuscript: JSON, plans, labels and remarks about the task are dropped", () => {
+  expect(draftProse(RESTARTED_PLAN)).toEqual([]);
+  expect(draftProse('{"paragraph":"Forty adults took part."}')).toEqual([]);
+  expect(draftProse('"intent": "Who took part"},\n\n]}')).toEqual([]);
+  expect(draftProse("Here is paragraph 2:\n\n**Paragraph 2 of 3** Forty adults took part.\n\n다음은 두 번째 문단입니다:")).toEqual(["Forty adults took part."]);
+  expect(draftProse("I'm sorry, but I can't write this section.")).toEqual([]);
+  // Prose may open with a citation, a placeholder or the first person.
+  expect(draftProse("[@kim2021] enrolled adults.\n\n[TODO: dates] The trial ran.\n\nI will argue in this section that dose matters.")).toEqual([
+    "[@kim2021] enrolled adults.", "[TODO: dates] The trial ran.", "I will argue in this section that dose matters."]);
+});
+
+test("a draft whose plan was broken off and restarted writes prose and never inserts the plan", async () => {
+  let session: any;
+  const written: string[] = [];
+  session = await setup(async (messages) => {
+    if ((messages[0].content as string).includes("First plan the section")) return RESTARTED_PLAN;
+    const paragraph = (messages[1].content as string).match(/<this_paragraph>([\s\S]*?)<\/this_paragraph>/)![1];
+    written.push(paragraph);
+    return paragraph.startsWith("1.") ? "케타민은 수 시간 안에 우울 증상을 줄였다 [@kim2021]." : "케타민은 고전적 환각제와 작용 기전이 다르다.";
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  expect(written).toEqual(["1. 케타민이 빠른 항우울 효과로 관심을 옮긴 과정", "2. 케타민과 고전적 환각제의 차이"]);
+  const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+  const ids = blocks.map((block) => block.id);
+  const drafted = blocks.slice(ids.indexOf("m2") + 1, ids.indexOf("results"));
+  expect(drafted.map((block) => block.type)).toEqual(["paragraph", "paragraph"]);
+  expect(drafted[1].content[0].text).toBe("케타민은 고전적 환각제와 작용 기전이 다르다.");
+  expect(JSON.stringify(blocks)).not.toContain("intent");
+});
+
+test("a plan that cannot be read is never inserted: the section is written in one call instead", async () => {
+  const systems: string[] = [];
+  const session = await setup(async (messages) => {
+    const system = messages[0].content as string;
+    systems.push(system);
+    if (system.includes("First plan the section")) return '{"paragraphs":[{"intent":"Who took part"},{"intent":"How long';
+    return "Here is the section:\n\nForty adults took part at two sites [@kim2021].\n\nThe trial ran for eight weeks.";
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  expect(systems).toHaveLength(2);
+  expect(systems[1]).toContain("Write the whole section now");
+  const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+  const ids = blocks.map((block) => block.id);
+  const drafted = blocks.slice(ids.indexOf("m2") + 1, ids.indexOf("results"));
+  expect(drafted.map((block) => block.content.map((part: any) => part.text ?? `[${part.props.citekey}]`).join(""))).toEqual([
+    "Forty adults took part at two sites [kim2021].", "The trial ran for eight weeks."]);
+});
+
+test("a draft that gets no prose back inserts nothing and says why", async () => {
+  let calls = 0;
+  const session = await setup(async (messages) => {
+    calls++;
+    if ((messages[0].content as string).includes("First plan the section")) return "I'll write the plan as requested.";
+    return '{"paragraphs":[{"intent":"Who took part"}]}';
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  // The plan, the section, and the section once more with a reminder.
+  expect(calls).toBe(3);
+  const job = agent.jobs(session.docKey).find((item) => item.kind === "draft")!;
+  expect(job.state).toBe("failed");
+  expect(job.detail).toContain("nothing was inserted");
+  expect((yDocToBlocks(editor, session.ydoc, "document-store") as any[]).map((block) => block.id)).toEqual(BLOCKS.map((block) => block.id));
+  expect(readThreads(session.ydoc.getMap(COLLAB_THREADS_MAP)).some((t) => t.meta.category === "draft")).toBe(false);
+});
+
+test("a planned paragraph that comes back without prose twice is left out and reported", async () => {
+  const session = await setup(async (messages) => {
+    const system = messages[0].content as string;
+    if (system.includes("First plan the section")) return '{"paragraphs":["Who took part","Ethics approval","How long it ran"]}';
+    const paragraph = (messages[1].content as string).match(/<this_paragraph>([\s\S]*?)<\/this_paragraph>/)![1];
+    if (paragraph.includes("Ethics")) return system.includes("no JSON, no plan or outline") ? "Here is the paragraph:" : '{"paragraph":"Approved."}';
+    return paragraph.includes("Who") ? "Forty adults took part." : "The trial ran for eight weeks.";
+  });
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  await enqueueDraft(agent, session.docKey, "m2", async (messages) => (agent as any).deps.complete(messages));
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+  const ids = blocks.map((block) => block.id);
+  const drafted = blocks.slice(ids.indexOf("m2") + 1, ids.indexOf("results"));
+  expect(drafted.map((block) => block.content[0].text)).toEqual(["Forty adults took part.", "The trial ran for eight weeks."]);
+  const thread = readThreads(session.ydoc.getMap(COLLAB_THREADS_MAP)).find((t) => t.meta.category === "draft")!;
+  expect(thread.comments[0].text).toContain("I left out 1 planned paragraph that came back without usable prose: “Ethics approval”.");
 });
 
 test("the AI's words carry the authorship mark, which never splits the text it edits next", async () => {
