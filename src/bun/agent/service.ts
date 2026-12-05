@@ -15,6 +15,17 @@ import { findCitationEvidence } from "./find-citation";
 import { serializeCitationSearchResult } from "../../shared/citation-evidence";
 import { serializeCitationCheckResult } from "../../shared/citation-check";
 import { checkCitations, defaultCitationCheckDeps } from "../citation-check/checker";
+import { citationClient } from "../../plugins/bibliography/main/client";
+import { suggestedWorksAppendix } from "./suggested-works";
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 
 /** A whole check: index wait, abstracts, one model call per citation and a revision. */
 const CITATION_CHECK_TIMEOUT_MS = 8 * 60_000;
@@ -117,8 +128,10 @@ export async function streamScholarAgent(
     );
 
     let result = firstResult.result;
+    let answer = "";
     while (!result.done) {
       // Empty chunks carry provider activity while it is thinking.
+      answer += result.value;
       callbacks.onChunk(result.value);
       result = await withAgentStreamTimeout(
         firstResult.iterator.next(),
@@ -126,6 +139,24 @@ export async function streamScholarAgent(
         AGENT_STREAM_IDLE_TIMEOUT_MS,
         () => requestController.abort(),
       );
+    }
+
+    // Works the answer suggested get a DOI checked with CrossRef/OpenAlex, never one the model remembered.
+    if (!params.analysisMode) {
+      const heartbeat = setInterval(() => callbacks.onChunk(""), 15_000);
+      try {
+        const settings = await fileSystem.getSettings();
+        const appendix = await suggestedWorksAppendix(answer, {
+          lang: params.lang,
+          signal: requestController.signal,
+          source: {
+            resolveDOI: (doi, signal) => abortable(citationClient.resolveDOI(doi), signal),
+            searchTitle: (title, signal) => abortable(citationClient.searchOpenAlex(title, 5, settings.openAlexApiKey || undefined), signal),
+          },
+          bibtex: params.projectPath ? () => fileSystem.loadBibtex(params.projectPath!) : undefined,
+        });
+        if (appendix) callbacks.onChunk(appendix);
+      } finally { clearInterval(heartbeat); }
     }
 
     if (references) callbacks.onChunk(references);

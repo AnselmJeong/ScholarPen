@@ -40,6 +40,9 @@ import type {
 } from "@shared/rpc-types";
 import { AGENT_THINKING_LEVELS, agentThinkingConfig } from "@shared/agent-thinking";
 import { parseProjectFileReference, type ProjectFileReference } from "@shared/project-file-reference";
+import { PARAGRAPH_LINK_PREFIX, linkParagraphReferences, plainParagraphReferences, type ParagraphTarget } from "@shared/paragraph-references";
+import { hideSuggestedWorks } from "@shared/suggested-works";
+import { ParagraphLinksProvider, ParagraphReferenceLink, useParagraphLinks } from "./ParagraphReferenceLink";
 import {
   findActiveFileMention,
   replaceActiveFileMention,
@@ -110,6 +113,10 @@ interface AISidebarProps {
   onOpenProjectSource?: (reference: ProjectFileReference) => void;
   /** Applies a manuscript edit the Assistant wrote (opening the document if needed). */
   onApplyDocumentEdit?: (path: string, edit: Omit<AssistantEditRequest, "docKey">) => Promise<AssistantEditDispatch>;
+  /** The open paragraph a paragraph id in an answer names. */
+  findParagraph?: (id: string) => ParagraphTarget | null;
+  /** Shows that paragraph in the editor. */
+  onRevealParagraph?: (target: ParagraphTarget) => void;
 }
 
 type DropdownMode = "slash" | "file" | null;
@@ -175,6 +182,7 @@ function AssistantMessage({
 }) {
   const message = useAuiState((state) => state.message);
   const text = messageText(message);
+  const paragraphLinks = useParagraphLinks();
   const isUser = message.role === "user";
   const isStreaming = message.status?.type === "running";
   const isError = text.trimStart().startsWith("❌") || text.includes("\n\n❌");
@@ -232,6 +240,7 @@ function AssistantMessage({
               urlTransform={(url) => url}
               components={{
                 a: ({ href, children }) => {
+                  if (href?.startsWith(PARAGRAPH_LINK_PREFIX)) return <ParagraphReferenceLink id={href.slice(PARAGRAPH_LINK_PREFIX.length)} />;
                   return (
                     <a
                       href="#"
@@ -253,7 +262,7 @@ function AssistantMessage({
                 },
               }}
             >
-              {text.includes(CITATION_RESULT_MARKER) ? "인용 근거를 불러오는 중…" : text.includes(CITATION_CHECK_MARKER) ? "인용 확인 결과를 불러오는 중…" : text}
+              {text.includes(CITATION_RESULT_MARKER) ? "인용 근거를 불러오는 중…" : text.includes(CITATION_CHECK_MARKER) ? "인용 확인 결과를 불러오는 중…" : linkParagraphReferences(text)}
             </ReactMarkdown>
             {isStreaming && <TypingDots />}
           </>
@@ -263,7 +272,8 @@ function AssistantMessage({
       </div>
       {text && !isStreaming && (
         <AstryxButton label="복사" size="sm" variant="ghost" icon={<Copy className="h-3 w-3" aria-hidden />}
-          onClick={() => void navigator.clipboard.writeText(citationResult ? citationResultText(citationResult) : citationCheck ? citationCheckResultText(citationCheck) : text)} />
+          onClick={() => void navigator.clipboard.writeText(citationResult ? citationResultText(citationResult) : citationCheck ? citationCheckResultText(citationCheck)
+            : plainParagraphReferences(text, (id) => paragraphLinks?.resolve(id) ?? null, paragraphLinks?.lang))} />
       )}
     </div>
   );
@@ -860,6 +870,8 @@ export function AISidebar({
   onApplyCitationRevision,
   onOpenProjectSource,
   onApplyDocumentEdit,
+  findParagraph,
+  onRevealParagraph,
 }: AISidebarProps) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [slashCommands, setSlashCommands] = useState<AgentSkill[]>([]);
@@ -871,6 +883,12 @@ export function AISidebar({
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [selectedFilePaths, setSelectedFilePaths] = useState<string[]>([]);
   const [lang, setLang] = useState<"ko" | "en">("ko");
+  // Paragraph ids an answer leaks are shown as links to the paragraphs they name.
+  const paragraphLinks = useMemo(() => ({
+    resolve: (id: string) => findParagraph?.(id) ?? null,
+    reveal: (target: ParagraphTarget) => onRevealParagraph?.(target),
+    lang,
+  }), [findParagraph, onRevealParagraph, lang]);
   const [projectSourcesEnabled, setProjectSourcesEnabled] = useState(true);
   const [sourceStatus, setSourceStatus] = useState<ProjectSourcesStatus | null>(null);
   const [preparedDeepenRequestId, setPreparedDeepenRequestId] = useState<string | null>(null);
@@ -1224,13 +1242,13 @@ export function AISidebar({
           transformVisibleContent: isDeepen && deepen
             ? (content: string) => formatDeepenAnalysisForDisplay(content, deepen.protection)
             : !isPreparedRequest
-              ? (content: string) => formatDocumentEdits(content, lang)
+              ? (content: string) => hideSuggestedWorks(formatDocumentEdits(content, lang))
               : undefined,
           onComplete: async (assistantMessage, status) => {
             const visibleAssistantMessage = isDeepen && deepen
               ? formatDeepenAnalysisForDisplay(assistantMessage, deepen.protection)
               : !isPreparedRequest
-                ? formatDocumentEdits(assistantMessage, lang, false)
+                ? hideSuggestedWorks(formatDocumentEdits(assistantMessage, lang, false), false)
                 : assistantMessage;
 
             // Opening the document and applying the edit take a moment: never hold the chat's completion for it.
@@ -1417,13 +1435,15 @@ export function AISidebar({
           <Text type="supporting" maxLines={1}>문서 자동 참조: <span className="text-foreground">{activeDocumentName}</span></Text>
         </div>}
 
-        <AssistantThread
-          slashCommands={slashCommands}
-          onOpenProjectSource={onOpenProjectSource}
-          projectPath={project?.path ?? null}
-          onRetryCitation={(claims, selectedText) => setRetryCitationRequest(createFindCitationRequest(selectedText, undefined, claims))}
-          onApplyCitationRevision={onApplyCitationRevision}
-        />
+        <ParagraphLinksProvider value={paragraphLinks}>
+          <AssistantThread
+            slashCommands={slashCommands}
+            onOpenProjectSource={onOpenProjectSource}
+            projectPath={project?.path ?? null}
+            onRetryCitation={(claims, selectedText) => setRetryCitationRequest(createFindCitationRequest(selectedText, undefined, claims))}
+            onApplyCitationRevision={onApplyCitationRevision}
+          />
+        </ParagraphLinksProvider>
 
         {/^(Validate|Deepen):/.test(activeThread?.title ?? "") && (
           <p className="px-3 pt-2 text-xs leading-5 text-muted-foreground">

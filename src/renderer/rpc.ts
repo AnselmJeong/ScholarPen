@@ -277,9 +277,28 @@ function browserDemoMock(method: string, params?: unknown): unknown {
   const args = (params ?? {}) as { projectPath?: string; newName?: string };
   const file = (name: string, path: string, kind: FileNode["kind"]): FileNode => ({ name, path, kind, isDirectory: false, lastModified: now });
   const folder = (name: string, path: string, children: FileNode[]): FileNode => ({ name, path, kind: "folder", isDirectory: true, children, lastModified: now });
-  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text, styles: {} }] });
+  const paragraph = (text: string, id?: string) => ({ ...(id ? { id } : {}), type: "paragraph", content: [{ type: "text", text, styles: {} }] });
   const heading = (text: string, level: number) => ({ type: "heading", props: { level }, content: [{ type: "text", text, styles: {} }] });
+  // A saved Assistant answer that names a paragraph by its id (shown as a link) and lists DOIs.
+  const demoThread: AgentThread = { id: "demo-thread", projectPath: args.projectPath ?? "/demo-paper", title: "Background review", provider: "anthropic", model: "sonnet", createdAt: now - 60_000, updatedAt: now - 30_000, deletedAt: null };
   switch (method) {
+    case "listAgentThreads":
+      return [demoThread];
+    case "getAgentThread":
+      return {
+        thread: demoThread,
+        messages: [
+          { id: "demo-q", threadId: demoThread.id, role: "user", content: "Background 절의 논증 순서를 검토해 줘", createdAt: now - 60_000, status: "complete" },
+          { id: "demo-a", threadId: demoThread.id, role: "assistant", status: "complete", createdAt: now - 30_000, content: [
+            "¶demoback이 메타분석의 한계로 닫히고, [¶demoback]의 재추정이 이어집니다. 과제 부하 논증은 ¶ffffffff에서 다시 다루는 편이 낫습니다.",
+            "",
+            "### 제시한 문헌의 DOI",
+            "*CrossRef와 OpenAlex에서 확인했습니다.*",
+            "",
+            "1. Lim, Julian; Dinges, David F. (2010). A meta-analysis of the impact of short-term sleep deprivation on cognitive variables. *Psychological Bulletin*. DOI: [10.1037/a0018883](<https://doi.org/10.1037/a0018883>)",
+          ].join("\n") },
+        ],
+      };
     case "listProjects":
       return demoProjects.map(project => ({ ...project }));
     case "openProjectByPath": {
@@ -329,7 +348,7 @@ function browserDemoMock(method: string, params?: unknown): unknown {
         heading("Introduction", 1),
         paragraph("Sleep deprivation impairs working memory, but the size of the effect varies widely between studies. We ask whether this variation reflects differences in task load rather than in the deprivation itself."),
         heading("Background", 2),
-        paragraph("Earlier meta-analyses pooled tasks with very different demands. Here we separate low-load and high-load conditions and re-estimate the effect within each."),
+        paragraph("Earlier meta-analyses pooled tasks with very different demands. Here we separate low-load and high-load conditions and re-estimate the effect within each.", "demo-background-pooled"),
         paragraph("수면 박탈이 작업 기억에 미치는 영향은 과제 부하에 따라 달라질 수 있다."),
         heading("Aims", 2),
         paragraph("We test three predictions, each preregistered before data collection."),

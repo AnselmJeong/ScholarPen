@@ -814,6 +814,12 @@ export function App() {
                   activeDocumentName={activeFile?.kind === "document" ? activeFile.name : null}
                   getActiveDocumentContext={() => editorGroupRef.current?.getActiveDocumentContext()}
                   onApplyDocumentEdit={handleAssistantDocumentEdit}
+                  findParagraph={(id) => editorGroupRef.current?.findParagraph(id) ?? null}
+                  onRevealParagraph={(target) => {
+                    setReviewWorkspaceOpen(false);
+                    setCurrentView("editor");
+                    editorGroupRef.current?.revealParagraph(target.path, target.blockId);
+                  }}
                   onClose={() => setAiSidebarOpen(false)}
                   width={aiSidebarWidth}
                   deepenRequest={pendingDeepenRequest}

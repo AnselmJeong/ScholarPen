@@ -12,6 +12,8 @@ import React, {
 } from "react";
 import { EditorArea } from "./EditorArea";
 import { acceptedDocument, listChangeSets } from "../../collab/suggestions";
+import { paragraphReferences, type ParagraphReference, type ParagraphTarget } from "@shared/paragraph-references";
+import { flashParagraphWhenShown } from "../../collab/reveal-paragraph";
 import { FileViewer } from "./FileViewer";
 import { TabBar } from "./TabBar";
 import { PaneToggle } from "./PaneToggle";
@@ -58,6 +60,23 @@ export interface EditorPaneGroupHandle {
   getDocumentEditor: (filePath: string) => BlockNoteEditor<any, any, any> | null;
   getActiveDocumentContext: () => ActiveDocumentContext | undefined;
   openProjectFindReplace: () => boolean;
+  /** The paragraph an Assistant paragraph id names, in the open documents (the focused one first). */
+  findParagraph: (id: string) => ParagraphTarget | null;
+  /** Shows that document's tab and scrolls to the paragraph, tinting it briefly. */
+  revealParagraph: (path: string, blockId: string) => boolean;
+}
+
+/** Paragraph ids per document state: links re-render with every streamed chunk. */
+const referenceCache = new WeakMap<object, Map<string, ParagraphReference>>();
+function referencesOf(editor: BlockNoteEditor<any, any, any>) {
+  const doc = editor.prosemirrorState.doc;
+  let references = referenceCache.get(doc);
+  if (!references) {
+    // The ids the Assistant saw come from the accepted text (getActiveDocumentContext).
+    references = paragraphReferences(acceptedDocument(editor));
+    referenceCache.set(doc, references);
+  }
+  return references;
 }
 
 interface EditorPaneGroupProps {
@@ -317,6 +336,32 @@ export const EditorPaneGroup = forwardRef<EditorPaneGroupHandle, EditorPaneGroup
         const editor = editorMapRef.current.get(tab.id);
         if (!editor) return null;
         return JSON.parse(JSON.stringify(acceptedDocument(editor))) as unknown[];
+      },
+
+      findParagraph(id: string) {
+        const focused = focusedPaneRef.current === "left" ? leftPaneRef.current : (rightPaneRef.current ?? leftPaneRef.current);
+        const tabs = [...leftPaneRef.current.tabs, ...(rightPaneRef.current?.tabs ?? [])]
+          .filter((tab) => tab.file.kind === "document")
+          .sort((a, b) => Number(b.id === focused.activeTabId) - Number(a.id === focused.activeTabId));
+        for (const tab of tabs) {
+          const editor = editorMapRef.current.get(tab.id);
+          const reference = editor ? referencesOf(editor).get(id) : undefined;
+          if (reference) return { ...reference, path: tab.file.path };
+        }
+        return null;
+      },
+
+      revealParagraph(path: string, blockId: string) {
+        const panes = [["left", leftPaneRef.current], ["right", rightPaneRef.current]] as const;
+        const found = panes.flatMap(([paneId, pane]) =>
+          (pane?.tabs ?? []).filter((tab) => tab.file.path === path).map((tab) => ({ paneId, tab })))[0];
+        if (!found) return false;
+        const activate = (pane: PaneState): PaneState => ({ ...pane, activeTabId: found.tab.id });
+        if (found.paneId === "left") setLeftPane(activate);
+        else setRightPane((pane) => pane ? activate(pane) : pane);
+        setFocusedPane(found.paneId);
+        flashParagraphWhenShown(() => editorMapRef.current.get(found.tab.id), blockId);
+        return true;
       },
 
       openProjectFindReplace() {

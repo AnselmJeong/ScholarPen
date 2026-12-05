@@ -12,13 +12,18 @@ import { findCitations, rewriteCitations } from "./citation-edits";
  * the AI cited, so the author can look it up.
  */
 
-/** A work the AI cited, as it described it after the prose. */
-export interface CitedWork {
-  key: string;
+/** A work as an AI described it; a DOI it gives is checked, never trusted. */
+export interface WorkDetails {
+  key?: string;
   doi?: string;
   title?: string;
   authors?: string[];
   year?: number;
+}
+
+/** A work the AI cited, as it described it after the prose. */
+export interface CitedWork extends WorkDetails {
+  key: string;
 }
 
 /** Everything drafting reads or writes about the project's bibliography. */
@@ -98,7 +103,7 @@ const letters = (value: string) => value.toLowerCase().normalize("NFKD").replace
 const family = (name: string) => letters(name.includes(",") ? name.split(",")[0] : name.trim().split(/\s+/).pop() ?? "");
 
 /** Whether a found work is the one the AI described. */
-function sameWork(work: CitedWork, found: CitationMetadata) {
+function sameWork(work: WorkDetails, found: CitationMetadata) {
   if (work.title ? !sameTitle(work.title, found.title) : !work.year) return false;
   if (work.year && found.year && Math.abs(work.year - found.year) > 1) return false;
   const named = family(work.authors?.[0] ?? "");
@@ -106,14 +111,14 @@ function sameWork(work: CitedWork, found: CitationMetadata) {
   if (named && first && !first.includes(named)) return false;
   // Without a title, the key's name part must be the first author's: "duman1999" → Duman.
   if (!work.title) {
-    const keyName = letters(work.key.replace(/\d.*$/, ""));
+    const keyName = letters((work.key ?? "").replace(/\d.*$/, ""));
     return !!keyName && !!first && first.includes(keyName);
   }
   return true;
 }
 
 /** "Duman et al. (1999), “A molecular and cellular theory of depression”" from what the AI gave. */
-function describe(work: CitedWork) {
+function describe(work: WorkDetails) {
   const authors = work.authors ?? [];
   const who = authors.length ? `${authors[0].includes(",") ? authors[0].split(",")[0].trim() : authors[0].trim().split(/\s+/).pop()}${authors.length > 1 ? " et al." : ""}` : "";
   return [who && work.year ? `${who} (${work.year})` : who || (work.year ? String(work.year) : ""), work.title ? `“${work.title}”` : ""]
@@ -121,6 +126,56 @@ function describe(work: CitedWork) {
 }
 
 type Found = { raw: string; title: string; doi?: string; from: string } | { note: string };
+
+/** A work found with a DOI, or why none was; `problem` also tells when the DOI the AI gave was someone else's. */
+export type WorkLookup = (
+  | { metadata: CitationMetadata; doi: string; from: string }
+  | { metadata?: undefined }
+) & {
+  problem?: string;
+  /** The DOI the AI gave, when CrossRef says it is another work (titled `title`). */
+  mismatch?: { doi: string; title: string };
+};
+
+/**
+ * The work the AI described, with a DOI: the DOI it gave when CrossRef says
+ * that DOI is this work, else the OpenAlex hit for its title that matches its
+ * title, first author and year.
+ */
+export async function lookUpWork(
+  work: WorkDetails,
+  source: Pick<DraftLibrary, "resolveDOI" | "searchTitle">,
+  signal: AbortSignal,
+  progress: (detail: string) => void = () => {},
+): Promise<WorkLookup> {
+  let problem: string | undefined;
+  let mismatch: WorkLookup["mismatch"];
+  if (work.doi) {
+    progress(`Checking doi:${work.doi} with CrossRef`);
+    try {
+      const found = await source.resolveDOI(work.doi, signal);
+      if (sameWork(work, found)) return { metadata: found, doi: found.doi || work.doi, from: `doi:${work.doi}` };
+      problem = `the DOI the AI gave (${work.doi}) belongs to “${found.title}”`;
+      mismatch = { doi: work.doi, title: found.title };
+    } catch (error) {
+      signal.throwIfAborted();
+      problem = `doi:${work.doi} could not be checked (${error instanceof Error ? error.message : String(error)})`;
+    }
+  }
+  if (work.title) {
+    progress(`Looking up “${work.title.length > 60 ? `${work.title.slice(0, 57)}…` : work.title}”`);
+    try {
+      const hit = (await source.searchTitle(work.title, signal)).find(item => normalizeDoi(item.doi) && sameWork(work, item));
+      if (hit) {
+        const found = await source.resolveDOI(normalizeDoi(hit.doi), signal);
+        if (sameWork(work, found)) return { metadata: found, doi: found.doi || normalizeDoi(hit.doi), from: "OpenAlex", ...(problem ? { problem } : {}), ...(mismatch ? { mismatch } : {}) };
+      }
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+  return { ...(problem ? { problem } : {}), ...(mismatch ? { mismatch } : {}) };
+}
 
 /** A work added to references.bib for a draft. */
 export interface AddedWork { citekey: string; title: string; doi?: string; from: string }
@@ -188,31 +243,9 @@ export class DraftCitations {
       return { raw: other.entry.raw, title: (other.entry.fields.title ?? key).replace(/[{}]/g, ""), ...(doi ? { doi } : {}), from: other.path };
     }
     if (!work) return { note: "the AI gave no details of this work" };
-    let problem = "";
-    if (work.doi) {
-      this.progress(`Checking doi:${work.doi} with CrossRef`);
-      try {
-        const found = await this.source.resolveDOI(work.doi, this.signal);
-        if (sameWork(work, found)) return { raw: found.bibtex, title: found.title, doi: found.doi || work.doi, from: `doi:${work.doi}` };
-        problem = `the DOI the AI gave (${work.doi}) belongs to “${found.title}”`;
-      } catch (error) {
-        this.signal.throwIfAborted();
-        problem = `doi:${work.doi} could not be checked (${error instanceof Error ? error.message : String(error)})`;
-      }
-    }
-    if (work.title) {
-      this.progress(`Looking up “${work.title.length > 60 ? `${work.title.slice(0, 57)}…` : work.title}”`);
-      try {
-        const hit = (await this.source.searchTitle(work.title, this.signal)).find(item => normalizeDoi(item.doi) && sameWork(work, item));
-        if (hit) {
-          const found = await this.source.resolveDOI(normalizeDoi(hit.doi), this.signal);
-          if (sameWork(work, found)) return { raw: found.bibtex, title: found.title, doi: found.doi || normalizeDoi(hit.doi), from: "OpenAlex" };
-        }
-      } catch {
-        this.signal.throwIfAborted();
-      }
-    }
-    return { note: [describe(work), problem || "no matching work with a DOI was found"].filter(Boolean).join("; ") };
+    const found = await lookUpWork(work, this.source, this.signal, this.progress);
+    if (found.metadata) return { raw: found.metadata.bibtex, title: found.metadata.title, doi: found.doi, from: found.from };
+    return { note: [describe(work), found.problem || "no matching work with a DOI was found"].filter(Boolean).join("; ") };
   }
 
   /** Adds the found works to references.bib (reading it again once if it changed meanwhile). */

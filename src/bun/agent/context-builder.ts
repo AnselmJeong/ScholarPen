@@ -6,6 +6,7 @@ import { detectStyleLanguage } from "../../shared/author-style";
 import { fileSystem } from "../fs/manager";
 import { boundActiveDocument } from "../../shared/active-document-context";
 import { DOCUMENT_EDIT_PROTOCOL, stripParagraphTags } from "../../shared/agent-document-edit";
+import { SUGGESTED_WORKS_PROTOCOL } from "../../shared/suggested-works";
 import { documentEditGuide } from "./document-edit-guide";
 import type { AgentMessage, AgentStreamParams, AppSettings, OllamaMessage } from "../../shared/rpc-types";
 import { citationClient, type SupportingCitation } from "../../plugins/bibliography/main/client";
@@ -377,6 +378,8 @@ export async function buildAgentMessages(
         ? DOCUMENT_EDIT_PROTOCOL
         : "You are read-only: you cannot change documents or files.",
     editGuide ? `<active_document_edit_rules>\n${editGuide}\n</active_document_edit_rules>` : "",
+    // General chat only: service.ts checks the listed works and shows their DOIs under the answer.
+    params.analysisMode ? "" : SUGGESTED_WORKS_PROTOCOL,
     params.analysisMode === "deepen" || isValidate ? deepenLanguageRule(params.lang) : languageRule(params.lang),
     params.projectPath ? `Current project path: ${params.projectPath}` : "No project is currently open.",
     "</scholarpen_system>",
@@ -420,7 +423,7 @@ export async function buildAgentMessages(
       ...historyToMessages(params.history),
       ...(activeDocument ? [{
         role: "user" as const,
-        content: `<active_document reference_only="true" truncated="${activeDocument.truncated}">\nFile: ${JSON.stringify(activeDocument.path)}\nCurrent live editor snapshot as manuscript text (headings as #, tables as | rows, dividers as ---, citations as [@key], math as $…$${canEdit ? ", each paragraph and heading after its id [¶…]" : ""}):\n${activeDocument.content}\n</active_document>`,
+        content: `<active_document reference_only="true" truncated="${activeDocument.truncated}">\nFile: ${JSON.stringify(activeDocument.path)}\nCurrent live editor snapshot as manuscript text (headings as #, tables as | rows, dividers as ---, citations as [@key], math as $…$${canEdit ? ", each paragraph and heading after its id [¶…], which is only for edit blocks and never belongs in your reply" : ""}):\n${activeDocument.content}\n</active_document>`,
       }] : []),
       { role: "user", content: trimMiddle(params.message || (images.length ? "첨부한 이미지를 설명해 주세요." : ""), USER_MESSAGE_LIMIT, "[...user message truncated...]"), ...(images.length ? { images } : {}) },
     ],

@@ -244,6 +244,7 @@ export const DOCUMENT_EDIT_PROTOCOL = [
   "You can edit the manuscript documents of this project. ScholarPen applies your edit to the document as tracked changes that the author keeps or reverts, under the document's AI edit level and section settings, and reports in the chat what was applied and what was refused.",
   "Edit only when the user's latest message asks you to change, rewrite, delete, shorten, correct or otherwise edit a manuscript document (including a request to retry such an edit). Never edit for questions, explanations or suggestions the user has not asked to apply; offer those in prose.",
   "Each paragraph and heading of a supplied document starts with its id, like [¶3f2a9c1e]. The id is not part of the text.",
+  "Ids are for the paragraph attribute of an edit block only; the author never sees them. Never write an id (¶3f2a9c1e or [¶3f2a9c1e]) in your reply. To point to a paragraph in prose, name its section and quote its opening words, for example: the second paragraph of 3.3 (\"Santarelli et al. showed…\").",
   "To edit, write a brief reply saying what you are changing (it is not applied yet, so never say it is done), then one block per document:",
   '<scholarpen_edit document="documents/<file>.scholarpen.json" summary="One sentence on what the edit does">',
   '<change paragraph="3f2a9c1e">',

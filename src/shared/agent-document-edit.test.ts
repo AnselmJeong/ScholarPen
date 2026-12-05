@@ -172,4 +172,9 @@ describe("paragraph ids in manuscript text", () => {
     expect(DOCUMENT_EDIT_PROTOCOL).toContain("<old>");
     expect(DOCUMENT_EDIT_PROTOCOL).toContain("never say it is done");
   });
+
+  test("the protocol keeps ids out of prose and says how to point to a paragraph instead", () => {
+    expect(DOCUMENT_EDIT_PROTOCOL).toContain("Never write an id");
+    expect(DOCUMENT_EDIT_PROTOCOL).toContain("name its section and quote its opening words");
+  });
 });

@@ -552,6 +552,11 @@ body {
   from { opacity: 0.55; }
   to { opacity: 1; }
 }
+/* A paragraph the Assistant's answer links to, after a click (collab/reveal-paragraph.ts). */
+@keyframes sp-paragraph-flash {
+  from { background: hsl(var(--primary) / 0.14); box-shadow: -3px 0 0 hsl(var(--primary)); }
+  to { background: transparent; box-shadow: -3px 0 0 transparent; }
+}
 @media (prefers-reduced-motion: reduce) {
   .bn-editor .sp-arrive-ins.sp-arrive-write, .bn-editor .sp-arrive-del.sp-arrive-strike,
   .bn-editor .sp-sugg-block-live > .bn-block > .bn-block-content::after { animation: none; opacity: 1; }
