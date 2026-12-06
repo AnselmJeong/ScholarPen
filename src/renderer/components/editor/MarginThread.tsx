@@ -56,7 +56,7 @@ export function MarginThread({ editor, thread, slotRef, scrollRef, embedded, lay
     return () => { cancelAnimationFrame(frame); observer.disconnect(); scroll.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); };
   }, [editor, thread.id, slotRef, scrollRef, embedded, layoutKey, range, onHeight]);
 
-  return createPortal(<div ref={host} className="bn-container sp-persistent-thread" data-floating={!embedded} style={style}
+  return createPortal(<div ref={host} className="bn-container sp-persistent-thread sp-editor-portal" data-floating={!embedded} style={style}
     role={embedded ? "region" : "dialog"} aria-label="Comment thread">
     <div className="sp-thread-floating-header" hidden={embedded}>
       <span>Comment</span><button type="button" className="sp-margin-action" onClick={onClose} aria-label="Close comment thread"><X size={14} /></button>

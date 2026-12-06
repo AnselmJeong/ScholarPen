@@ -757,8 +757,10 @@ export const EditorPaneGroup = forwardRef<EditorPaneGroupHandle, EditorPaneGroup
 
     // ── Layout ──────────────────────────────────────────────────────────────
 
+    // `isolate` keeps the editor's own layers (review bar, margin, drag overlay) below
+    // Settings and the review workspace, which cover this group from App.tsx.
     return (
-      <div ref={containerRef} className="relative flex-1 flex overflow-hidden">
+      <div ref={containerRef} className="relative isolate flex-1 flex overflow-hidden">
 
         {/* Drag-to-split overlay — rendered when a tab is being dragged */}
         {isDragging && (

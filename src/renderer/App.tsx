@@ -188,6 +188,15 @@ export function App() {
 
   useEffect(() => { refreshProjects(); }, []);
 
+  // Settings and the review workspace cover the editor, which stays mounted. Editor UI
+  // portaled to <body> (comment threads, change popovers, the inline AI panel) would
+  // float over them, so it hides while they are open (global.css, .sp-editor-portal).
+  const editorCovered = currentView === "settings" || (reviewWorkspaceOpen && Boolean(activeProject));
+  useEffect(() => {
+    document.body.toggleAttribute("data-editor-covered", editorCovered);
+    return () => document.body.removeAttribute("data-editor-covered");
+  }, [editorCovered]);
+
   // Load AI backend setting once on mount
   useEffect(() => {
     rpc.getSettings()

@@ -231,7 +231,7 @@ function HunkPopover({ editor, hunk, scrollContainer, onDecide, onClose }: {
   if (!position) return null;
   const kind = sentenceChangeKind(hunk);
   return createPortal(
-    <div className="sp-review-popover" style={position} role="dialog" aria-label="AI change">
+    <div className="sp-review-popover sp-editor-portal" style={position} role="dialog" aria-label="AI change">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1 max-h-40 overflow-y-auto">
           {kind === "added"

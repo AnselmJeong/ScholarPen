@@ -727,6 +727,8 @@ body {
 .sp-review-margin.bn-container { background: transparent !important; }
 .sp-margin-thread .bn-comment-header { flex-wrap: wrap; gap: 4px; }
 .sp-persistent-thread { position: fixed; z-index: 55; pointer-events: auto; }
+/* Editor UI portaled to <body> stays mounted but out of sight while Settings or the review workspace covers the editor (App.tsx). */
+body[data-editor-covered] .sp-editor-portal { visibility: hidden !important; }
 .sp-persistent-thread[data-floating="true"] {
   padding: 10px; border: 1px solid hsl(var(--border)); border-radius: 12px;
   background: hsl(var(--popover)); color: hsl(var(--popover-foreground));

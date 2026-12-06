@@ -318,7 +318,7 @@ export function AIInlineEditPanel({
         maxHeight: `calc(100vh - ${PANEL_MARGIN * 2}px)`,
         zIndex: 9999,
       }}
-      className="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl p-4 flex flex-col gap-3 min-h-0"
+      className="sp-editor-portal bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl p-4 flex flex-col gap-3 min-h-0"
       // Prevent the underlying editor from handling these mouse events
       onMouseDown={(e) => e.stopPropagation()}
     >
