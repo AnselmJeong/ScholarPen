@@ -444,3 +444,38 @@ test("the AI's words carry the authorship mark, which never splits the text it e
   expect(runs.join("")).toBe("The effect was [moderate (d = 0.5)].");
   expect(captureBlock(findBlock(readDoc(session), "r1")!).texts).toEqual(["The effect was moderate (d = 0.5)."]);
 });
+
+test("a planned paragraph streams into its placeholder through the AI's presence and keeps the placeholder's id", async () => {
+  const session = await setup(async () => "");
+  session.ydoc.getMap(ZONES_MAP).set("methods", { trust: "edit" });
+  const states: Array<{ blockId: string; activity: string; draft: { blockId: string; text: string } | null }> = [];
+  session.awareness.on("change", () => {
+    const state = session.awareness.getLocalState();
+    expect(state?.cursor).toBeUndefined(); // the AI's caret is its own widget, not a selection
+    if (state?.scholarpenAI) states.push(state.scholarpenAI);
+  });
+  let placeholderId = "";
+  await enqueueDraft(agent, session.docKey, "m2", async (messages, _signal, onText) => {
+    if ((messages[0].content as string).includes("First plan the section")) return '{"paragraphs":[{"intent":"Who took part"}]}';
+    placeholderId = (yDocToBlocks(editor, session.ydoc, "document-store") as any[]).find((block) => block.type === "aiPlaceholder").id;
+    onText?.("Forty");
+    onText?.("Forty adults"); // within the same moment: only the latest is sent
+    await new Promise((r) => setTimeout(r, 150));
+    onText?.("Forty adults took part.");
+    await new Promise((r) => setTimeout(r, 150));
+    return "Forty adults took part.";
+  });
+  for (let i = 0; i < 300 && agent.isBusy(session.docKey); i++) await new Promise((r) => setTimeout(r, 10));
+
+  expect(states[0]).toMatchObject({ blockId: "methods", activity: "drafting" });
+  expect(states).toContainEqual({ blockId: placeholderId, activity: "writing", draft: null });
+  expect(states.filter((state) => state.draft).map((state) => state.draft)).toEqual([
+    { blockId: placeholderId, text: "Forty adults" },
+    { blockId: placeholderId, text: "Forty adults took part." },
+  ]);
+  const blocks = yDocToBlocks(editor, session.ydoc, "document-store") as any[];
+  const drafted = blocks.find((block) => block.id === placeholderId);
+  expect(drafted.type).toBe("paragraph");
+  expect(drafted.content[0].text).toBe("Forty adults took part.");
+  expect(session.awareness.getLocalState()).toBeNull();
+});

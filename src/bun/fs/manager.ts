@@ -83,6 +83,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ncbiApiKey: "",
   paperclipApiKey: "",
   typeAhead: DEFAULT_TYPE_AHEAD,
+  aiWritingMotion: true,
   theme: "system",
 };
 
@@ -166,6 +167,7 @@ export function normalizeSettings(parsed: PersistedAppSettings): AppSettings {
         : DEFAULT_SETTINGS.paperclipApiKey,
     anthropicDefaultModel: parsed.anthropicDefaultModel ?? legacyClaudeModel,
     typeAhead: normalizeTypeAhead(parsed.typeAhead),
+    aiWritingMotion: parsed.aiWritingMotion !== false,
     deepseekBaseUrl: parsed.deepseekBaseUrl ?? DEFAULT_SETTINGS.deepseekBaseUrl,
     deepseekDefaultModel: parsed.deepseekDefaultModel ?? DEFAULT_SETTINGS.deepseekDefaultModel,
     openaiBaseUrl: parsed.openaiBaseUrl ?? DEFAULT_SETTINGS.openaiBaseUrl,

@@ -390,6 +390,8 @@ export interface AppSettings {
   paperclipApiKey: string;
   /** Grey next-words suggestions while writing (see shared/type-ahead.ts); absent in settings saved before it. */
   typeAhead?: TypeAheadSettings;
+  /** Words the AI writes appear one by one with its caret walking along (off: they appear at once); absent means on. */
+  aiWritingMotion?: boolean;
   /** @deprecated Migrated to sidebarAgentProvider. */
   aiBackend?: "ollama" | "claude";
   /** @deprecated Migrated to anthropicDefaultModel/sidebarAgentModel. */

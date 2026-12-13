@@ -223,19 +223,26 @@ export function draftProse(output: string): string[] {
  * holds none either.
  */
 async function proseFrom(
-  complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
+  complete: DraftComplete,
   messages: OllamaMessage[],
   signal: AbortSignal,
+  onText?: (text: string) => void,
 ): Promise<{ paragraphs: string[]; works: CitedWork[] }> {
   for (const retry of [false, true]) {
     const asked = retry ? messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${PROSE_ONLY}` } : message) : messages;
-    const { prose, works } = splitCitedWorks(await complete(asked, signal));
+    const { prose, works } = splitCitedWorks(await complete(asked, signal, onText));
     if (signal.aborted) throw new Error("Cancelled");
     const paragraphs = draftProse(prose);
     if (paragraphs.length) return { paragraphs, works };
   }
   return { paragraphs: [], works: [] };
 }
+
+/**
+ * One model call of a draft. `onText`, when given, hears the answer as it is
+ * written, so a paragraph can appear in its placeholder while the model writes it.
+ */
+export type DraftComplete = (messages: OllamaMessage[], signal: AbortSignal, onText?: (text: string) => void) => Promise<string>;
 
 const NO_PROSE = "The AI answered without usable prose, so nothing was inserted. Try drafting again, or switch the AI model in Settings.";
 
@@ -267,7 +274,7 @@ export async function enqueueDraft(
   agent: CollabAgent,
   docKey: string,
   headingId: string,
-  complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
+  complete: DraftComplete,
   options: DraftOptions = {},
 ) {
   const attachment = agent.attachmentFor(docKey);
@@ -283,9 +290,9 @@ export async function enqueueDraft(
   const source = await options.library?.(session.projectPath).catch(() => null) ?? null;
   const bibtex = source ? await source.load().catch(() => null) : null;
   return agent.enqueue(attachment, { kind: "draft", label: title, blockId: section.heading.id },
-    (job, att, signal) => runDraft(att, section.heading!.id, async (messages, callSignal) => {
+    (job, att, signal) => runDraft(att, section.heading!.id, async (messages, callSignal, onText) => {
       const policy = await agent.policyFor(att.session, "structural", "draft");
-      return complete(messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${policy}` } : message), callSignal);
+      return complete(messages.map((message, index) => index === 0 ? { ...message, content: `${message.content}\n\n${policy}` } : message), callSignal, onText);
     }, signal, (detail) => agent.reportProgress(job, detail), { brief, references }, source && bibtex !== null ? { source, bibtex } : null));
 }
 
@@ -310,7 +317,7 @@ function placeholdersOf(doc: PMNode, draftId: string) {
 async function runDraft(
   attachment: Attachment,
   headingId: string,
-  complete: (messages: OllamaMessage[], signal: AbortSignal) => Promise<string>,
+  complete: DraftComplete,
   signal: AbortSignal,
   progress: (detail: string) => void,
   given: DraftInputs,
@@ -396,28 +403,35 @@ async function runDraft(
         progress(`Writing paragraph ${position + 1} of ${intents.length}`);
         const placeholder = topLevel(doc, id)!;
         writeBlock(session, schema.nodes.blockContainer.create({ id }, [schema.nodes[AI_PLACEHOLDER_TYPE].create({ ...placeholder.node.firstChild!.attrs, state: "writing" })]), AI_META_ORIGIN);
-        const answer = await proseFrom(complete, paragraphMessages(title, inputs, notes, context, intents, position, written), signal);
+        attachment.presence.claim(id, "writing");
+        // The paragraph appears in its placeholder as the model writes it (editors read it from the AI's presence).
+        const answer = await proseFrom(complete, paragraphMessages(title, inputs, notes, context, intents, position, written), signal,
+          (text) => attachment.presence.preview(id, text));
         // Works it cites are added to references.bib before the paragraph that cites them is written.
         const drafted = answer.paragraphs.length ? await settled(answer.paragraphs.join(" "), answer.works) : null;
         doc = readDoc(session);
         const current = topLevel(doc, id);
-        if (!current) continue; // dropped while it was being written
+        if (!current) { attachment.presence.endPreview(); continue; } // dropped while it was being written
         // The placeholder goes (not undoable); the paragraph arrives in its place as an AI edit, so undo removes it cleanly.
         writeTopLevel(session, doc.replace(current.pos, current.pos + current.node.nodeSize, Slice.empty), AI_META_ORIGIN);
         if (!drafted) {
           // Left out rather than filled with whatever came back; later paragraphs see a plan without it.
+          attachment.presence.endPreview();
           skipped.push(intents[position]);
           continue;
         }
         doc = readDoc(session);
-        const paragraphId = randomUUID();
+        // The paragraph keeps its placeholder's id: editors that streamed it there know not to play it again.
+        const paragraphId = id;
         const paragraph = schema.nodes.blockContainer.create({ id: paragraphId }, [schema.nodes.paragraph.create(null, drafted.content)]);
         writeTopLevel(session, doc.replace(current.pos, current.pos, new Slice(Fragment.from(paragraph), 0, 0)), AI_ORIGIN);
+        attachment.presence.claim(headingId, "drafting");
         ids.push(paragraphId);
         written.push(drafted.text);
         writtenIntents.push(intents[position]);
       }
     } finally {
+      attachment.presence.endPreview();
       undo.stopCapturing();
       undo.captureTimeout = captureTimeout;
       removePlaceholders(session, draftId);

@@ -90,7 +90,9 @@ import { ReviewMargin, type MarginPresentation } from "./ReviewMargin";
 import { isBrowserDemo, placeDemoProposal } from "../../collab/demo-proposals";
 import { ZONES_MAP } from "../../../shared/collab/zones";
 import { TypeAheadExtension } from "./type-ahead";
-import { typeAheadConfig } from "../../ai/type-ahead-config";
+import { aiWritingMotion, typeAheadConfig } from "../../ai/type-ahead-config";
+import { AIPresenceExtension, AIWritingExtension } from "./ai-writing";
+import { startDemoAI } from "../../collab/demo-ai";
 import { COLLAB_FRAGMENT } from "../../../shared/collab/protocol";
 import { authorshipBlindSlice } from "../../../shared/collab/ai-authorship";
 
@@ -268,6 +270,9 @@ function CollabEditorArea({
       SuggestionReviewExtension({ store: reviewStore }),
       AISelectionTargetExtension(),
       AIAuthorshipExtension(),
+      // The AI collaborator's caret, and its words appearing as it writes them.
+      AIPresenceExtension({ awareness: peer.awareness }),
+      AIWritingExtension({ enabled: aiWritingMotion }),
       TypeAheadExtension({
         config: typeAheadConfig,
         target: () => typeAheadTarget.current,
@@ -378,7 +383,7 @@ function CollabEditorArea({
   // Review & Revision proposals staged for this document appear once it has loaded.
   useEffect(() => {
     if (!documentReady) return;
-    if (isBrowserDemo()) { placeDemoProposal(editor, peer.ydoc); return; }
+    if (isBrowserDemo()) { placeDemoProposal(editor, peer.ydoc); return startDemoAI(peer); }
     rpc.reviewPlaceProposals(project.path, documentFilename || "manuscript.scholarpen.json")
       .catch((error) => console.error("[review] Could not show revision proposals", error));
   }, [documentReady, project.path, documentFilename, editor, peer]);

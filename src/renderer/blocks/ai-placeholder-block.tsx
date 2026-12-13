@@ -1,12 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { createReactBlockSpec } from "@blocknote/react";
 import { AI_PLACEHOLDER_TYPE } from "../../shared/collab/ai-placeholder";
+import { SCHOLARPEN_AI } from "../../shared/collab/personas";
+import { draftPreviews } from "../collab/ai-presence";
 
 /**
  * Where ScholarPen AI is about to write a paragraph while it drafts a section:
  * the plan for that paragraph, shown in place before the text arrives. The
  * author can reword the plan or drop the paragraph while the AI works; the AI
- * replaces each placeholder with its paragraph in turn. Never exported.
+ * replaces each placeholder with its paragraph in turn, and while it writes
+ * one the paragraph appears here as the model writes it (`draftPreviews`,
+ * from the AI's presence). Never exported.
  */
 export const aiPlaceholderBlock = createReactBlockSpec(
   {
@@ -27,10 +31,12 @@ export const aiPlaceholderBlock = createReactBlockSpec(
   },
 );
 
-function PlaceholderView({ block, editor }: { block: { props: { intent: string; state: string; draft: string } }; editor: any }) {
+function PlaceholderView({ block, editor }: { block: { id: string; props: { intent: string; state: string; draft: string } }; editor: any }) {
   const writing = block.props.state === "writing";
+  const draft = useSyncExternalStore(draftPreviews.subscribe, useCallback(() => draftPreviews.get(block.id), [block.id]));
   const [intent, setIntent] = useState(block.props.intent);
   useEffect(() => setIntent(block.props.intent), [block.props.intent]);
+  if (writing && draft) return <StreamingParagraph intent={block.props.intent} text={draft} />;
   const commit = () => { if (intent.trim() && intent !== block.props.intent) editor.updateBlock(block, { props: { intent: intent.trim() } }); };
   return (
     <div contentEditable={false} data-ai-placeholder={block.props.state}
@@ -49,6 +55,19 @@ function PlaceholderView({ block, editor }: { block: { props: { intent: string; 
       {!writing && <button type="button" onClick={() => editor.removeBlocks([block])}
         className="shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
         title="이 단락은 쓰지 않습니다">빼기</button>}
+    </div>
+  );
+}
+
+/** The paragraph as the model has written it so far, with the AI's caret at its end. */
+function StreamingParagraph({ intent, text }: { intent: string; text: string }) {
+  return (
+    <div contentEditable={false} data-ai-placeholder="streaming" className="sp-ai-draft" title={intent}>
+      <span className="sp-ai-draft-text">{text}</span>
+      <span className="sp-ai-caret sp-ai-caret-draft" aria-hidden>
+        <span className="sp-ai-flag">{SCHOLARPEN_AI.name}</span>
+      </span>
+      <span className="sr-only" role="status">{SCHOLARPEN_AI.name}가 이 단락을 쓰는 중</span>
     </div>
   );
 }

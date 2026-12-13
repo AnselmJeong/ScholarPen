@@ -17,6 +17,8 @@ export interface AgentStreamRequest {
 
 export interface AgentCompletionRequest {
   onOutput?: (characters: number) => void;
+  /** The answer so far, while it is written; set, an HTTP provider is asked to stream. */
+  onText?: (text: string) => void;
   provider: LLMProvider;
   model: string;
   messages: OllamaMessage[];
@@ -53,6 +55,16 @@ async function* streamSse(response: Response): AsyncGenerator<Record<string, any
   }
 }
 
+/** Reads a streamed chat completion to its end, reporting the text so far. */
+async function streamedText(response: Response, onText: (text: string) => void) {
+  let text = "";
+  for await (const json of streamSse(response)) {
+    const delta = json.choices?.[0]?.delta?.content;
+    if (typeof delta === "string" && delta) { text += delta; onText(text); }
+  }
+  return text;
+}
+
 export async function completeAgentModel(
   request: AgentCompletionRequest,
   settings: AppSettings,
@@ -61,7 +73,7 @@ export async function completeAgentModel(
   if (request.provider === "codex" || request.provider === "anthropic") {
     const client = request.provider === "codex" ? codexClient : claudeClient;
     let text = "";
-    for await (const chunk of client.stream(request)) { text += chunk; request.onOutput?.(text.length); }
+    for await (const chunk of client.stream(request)) { text += chunk; request.onOutput?.(text.length); if (chunk) request.onText?.(text); }
     return text;
   }
   const maxTokens = request.maxTokens ?? 256;
@@ -79,7 +91,7 @@ export async function completeAgentModel(
       body: JSON.stringify({
         model: request.model || settings.ollamaDefaultModel,
         messages: openAIImageMessages(request.messages),
-        stream: false,
+        stream: !!request.onText,
         ...agentThinkingConfig("ollama", request.model || settings.ollamaDefaultModel).fields,
         max_tokens: maxTokens,
         options: { temperature },
@@ -87,6 +99,7 @@ export async function completeAgentModel(
       signal: request.signal,
     });
     if (!res.ok) throw new Error(`Ollama completion error: HTTP ${res.status} ${await res.text()}`);
+    if (request.onText) return streamedText(res, request.onText);
     const json = await res.json();
     return json.choices?.[0]?.message?.content ?? "";
   }
@@ -112,12 +125,14 @@ export async function completeAgentModel(
       messages: openAIImageMessages(request.messages),
       temperature,
       max_tokens: maxTokens,
+      ...(request.onText ? { stream: true } : {}),
     }),
     signal: request.signal,
   });
   if (!res.ok) {
     throw new Error(`${isDeepSeek ? "DeepSeek" : "OpenAI"} completion error: HTTP ${res.status} ${await res.text()}`);
   }
+  if (request.onText) return streamedText(res, request.onText);
   const json = await res.json();
   return json.choices?.[0]?.message?.content ?? "";
 }

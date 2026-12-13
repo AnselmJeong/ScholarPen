@@ -3,6 +3,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirr
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { hunkSignature, listHunks, type SuggestionHunk } from "./suggestion-hunks";
+import { SCHOLARPEN_AI } from "../../shared/collab/personas";
 
 /**
  * How pending AI suggestions read in the editor.
@@ -83,7 +84,7 @@ const WRITE_STEP_MS = 35;
 const WRITE_MAX_MS = 1400;
 
 type Phase = "strike" | "write";
-interface Arrival { from: number; to: number; phase: Phase; hunk: SuggestionHunk }
+interface Arrival { from: number; to: number; phase: Phase; hunk: SuggestionHunk; /** When its words started to appear. */ writeAt?: number }
 interface ReviewState {
   hunks: SuggestionHunk[];
   signatures: Set<string>;
@@ -136,6 +137,22 @@ function wordRanges(doc: PMNode, from: number, to: number) {
   return ranges;
 }
 
+/** The AI's caret after a word being written: shown from `at` ms after `writeAt`, for `step` ms. */
+function arrivalCaret(writeAt: number, at: number, step: number) {
+  return () => {
+    const caret = document.createElement("span");
+    caret.className = "sp-ai-caret sp-ai-caret-walk";
+    caret.setAttribute("aria-hidden", "true");
+    caret.style.setProperty("--sp-delay", `${at - (Date.now() - writeAt)}ms`);
+    caret.style.setProperty("--sp-step", `${step}ms`);
+    const flag = document.createElement("span");
+    flag.className = "sp-ai-flag";
+    flag.textContent = SCHOLARPEN_AI.name;
+    caret.append(flag);
+    return caret;
+  };
+}
+
 function buildDecorations(doc: PMNode, state: Omit<ReviewState, "decorations">, store: ReviewStore) {
   const decorations: Decoration[] = [];
   const animating = new Set(state.arrivals.map((arrival) => arrival.from));
@@ -184,6 +201,13 @@ function buildDecorations(doc: PMNode, state: Omit<ReviewState, "decorations">, 
           class: `sp-arrive-ins sp-arrive-${arrival.phase}`,
           style: arrival.phase === "write" ? `animation-delay:${Math.round(word * step)}ms` : "",
         }));
+        // The AI's caret walks along the words as they are written.
+        if (arrival.phase === "write" && arrival.writeAt) {
+          const at = Math.round(word * step);
+          const last = word === total - 1;
+          decorations.push(Decoration.widget(piece.to, arrivalCaret(arrival.writeAt, at, last ? 600 : Math.max(16, Math.round(step))),
+            { side: 1, marks: [], ignoreSelection: true, key: `sp-arrive-caret-${String(hunk.id)}-${arrival.writeAt}-${word}` }));
+        }
         word++;
       }
     }
@@ -224,6 +248,11 @@ export const SuggestionReviewExtension = createExtension(({ options }: Extension
             const fresh = reducedMotion() || Date.now() < quietUntil ? [] : hunks.filter((hunk) =>
               !signatures.has(hunkSignature(hunk)) && (remote || !seenIds.has(String(hunk.id))));
             arrivals = arrivals.flatMap((arrival) => {
+              // A remote change replaces the whole document, so mapped positions say nothing:
+              // the same change (id, block and text) is found again where it now is.
+              const signature = hunkSignature(arrival.hunk);
+              const same = hunks.find((item) => hunkSignature(item) === signature);
+              if (same) return [{ ...arrival, from: same.from, to: same.to, hunk: same }];
               const from = tr.mapping.map(arrival.from, 1);
               const to = tr.mapping.map(arrival.to, -1);
               const hunk = hunks.find((item) => item.from === from && item.id === arrival.hunk.id);
@@ -236,7 +265,10 @@ export const SuggestionReviewExtension = createExtension(({ options }: Extension
             signatures = new Set(hunks.map(hunkSignature));
             seenIds = new Set([...seenIds, ...hunks.map((hunk) => String(hunk.id))]);
           }
-          if (meta?.advance === "write") arrivals = arrivals.map((arrival) => ({ ...arrival, phase: "write" as const }));
+          if (meta?.advance === "write") {
+            const writeAt = Date.now();
+            arrivals = arrivals.map((arrival) => arrival.phase === "write" ? arrival : { ...arrival, phase: "write" as const, writeAt });
+          }
           if (meta?.advance === "done") arrivals = [];
           const base = { hunks, signatures, seenIds, arrivals };
           return { ...base, decorations: buildDecorations(newState.doc, base, store) };

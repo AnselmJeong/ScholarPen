@@ -392,6 +392,18 @@ export function SettingsPage({ ollamaStatus, onClose, onSettingsSaved }: Setting
       </SettingsSection>
 
       <TypeAheadSettingsSection settings={settings} onChange={(typeAhead) => updateSetting("typeAhead", typeAhead)} />
+
+      <SettingsSection title="AI가 쓰는 모습">
+        <Switch
+          label="AI가 쓰는 모습 보여 주기"
+          description="ScholarPen AI가 문단을 고치거나 초안을 쓸 때 단어가 차례로 나타나고 AI 커서가 따라 움직입니다. 끄면 한꺼번에 나타납니다. 시스템의 '동작 줄이기'가 켜져 있으면 늘 한꺼번에 나타납니다."
+          value={settings.aiWritingMotion !== false}
+          onChange={(checked) => updateSetting("aiWritingMotion", checked)}
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+        />
+      </SettingsSection>
     </>
   );
 

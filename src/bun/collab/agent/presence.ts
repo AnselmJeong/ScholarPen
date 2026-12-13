@@ -1,11 +1,14 @@
 import * as Y from "yjs";
 import { BUN_PEER_ID, COLLAB_FRAGMENT } from "../../../shared/collab/protocol";
 import { SCHOLARPEN_AI } from "../../../shared/collab/personas";
+import { AI_PRESENCE_FIELD, type AIDraftPreview, type AIPresence } from "../../../shared/collab/ai-presence";
 import type { CollabSession } from "../registry";
-import { blockCursor, yBlockIdOf } from "./doc-model";
+import { yBlockIdOf } from "./doc-model";
 
 /** Blocks a person touched within this window are left alone by the AI. */
 export const RECENT_EDIT_MS = 8_000;
+/** How often a streaming draft reaches the editors. */
+export const PREVIEW_MS = 100;
 
 
 /** Adding or resolving a comment re-marks text; that is not someone writing there. */
@@ -18,8 +21,8 @@ function isCommentMarkOnly(event: Y.YEvent<any>) {
 
 /**
  * Tracks where people are working in one shared document (cursor block and
- * recently edited blocks) and publishes the AI's own claim as a collaboration
- * cursor, which BlockNote renders like any other collaborator.
+ * recently edited blocks) and publishes the AI's own claim, and the paragraph
+ * it is drafting, on its awareness state (`shared/collab/ai-presence.ts`).
  */
 export class PresenceTracker {
   private readonly touched = new Map<string, number>();
@@ -79,16 +82,59 @@ export class PresenceTracker {
     return this.touched.get(blockId) ?? 0;
   }
 
-  /** Shows the AI selecting the block it is working on. */
-  claim(blockId: string, label?: string) {
-    const cursor = blockCursor(this.session, blockId);
-    this.session.awareness.setLocalState({
-      user: { name: label ? `${SCHOLARPEN_AI.name} · ${label}` : SCHOLARPEN_AI.name, color: SCHOLARPEN_AI.color },
-      cursor,
-    });
+  /**
+   * Shows where the AI works and what it is doing there ("reading", "editing", …).
+   * Editors draw it as the AI's caret at the start of the block; it is not a
+   * collaboration cursor, whose label BlockNote would never update.
+   */
+  claim(blockId: string, label = "editing") {
+    this.stopPreviewTimer();
+    this.pendingDraft = null;
+    this.publish({ blockId, activity: label, draft: null });
+  }
+
+  /**
+   * The paragraph the AI is drafting into a placeholder, as written so far;
+   * sent at most every `PREVIEW_MS`, and only while the AI holds a claim.
+   */
+  preview(blockId: string, text: string) {
+    if (!this.state) return;
+    this.pendingDraft = { blockId, text };
+    if (this.previewTimer) return;
+    this.previewTimer = setTimeout(() => {
+      this.previewTimer = null;
+      if (this.state && this.pendingDraft) this.publish({ ...this.state, draft: this.pendingDraft });
+    }, PREVIEW_MS);
+  }
+
+  /** The drafted paragraph has reached the document (or was dropped): no more preview. */
+  endPreview() {
+    this.stopPreviewTimer();
+    this.pendingDraft = null;
+    if (this.state?.draft) this.publish({ ...this.state, draft: null });
   }
 
   release() {
+    this.stopPreviewTimer();
+    this.pendingDraft = null;
+    this.state = null;
     if (this.session.awareness.getLocalState() !== null) this.session.awareness.setLocalState(null);
+  }
+
+  private state: AIPresence | null = null;
+  private pendingDraft: AIDraftPreview | null = null;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private publish(state: AIPresence) {
+    this.state = state;
+    this.session.awareness.setLocalState({
+      user: { name: SCHOLARPEN_AI.name, color: SCHOLARPEN_AI.color },
+      [AI_PRESENCE_FIELD]: state,
+    });
+  }
+
+  private stopPreviewTimer() {
+    if (this.previewTimer) clearTimeout(this.previewTimer);
+    this.previewTimer = null;
   }
 }

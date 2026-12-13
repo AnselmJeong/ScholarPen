@@ -100,7 +100,7 @@ const collabRegistry = new CollabRegistry(createFileCollabStorage(fileSystem), {
 const projectReviewSettings = new ProjectReviewSettingsStore();
 let sendCollabActivity: ((payload: AgentActivityMessage) => void) | null = null;
 
-async function completeWithSettings(messages: Parameters<typeof completeAgentModel>[0]["messages"], signal: AbortSignal, maxTokens = 4096) {
+async function completeWithSettings(messages: Parameters<typeof completeAgentModel>[0]["messages"], signal: AbortSignal, maxTokens = 4096, onText?: (text: string) => void) {
   const settings = await fileSystem.getSettings();
   return completeAgentModel({
     provider: settings.sidebarAgentProvider,
@@ -109,6 +109,7 @@ async function completeWithSettings(messages: Parameters<typeof completeAgentMod
     maxTokens,
     temperature: 0.2,
     signal,
+    onText,
   }, settings);
 }
 
@@ -706,7 +707,9 @@ async function main() {
         citationAuditMarkReviewed: ({ projectPath, document, key, fingerprint }) =>
           citationAudits.markReviewed(projectPath, document, key, fingerprint),
         collabDraftSection: async ({ docKey, blockId, brief }) => {
-          await enqueueDraft(collabAgent, docKey, blockId, completeWithSettings, { brief, library: projectDraftLibrary });
+          // Each paragraph streams into its placeholder while the model writes it.
+          await enqueueDraft(collabAgent, docKey, blockId, (messages, signal, onText) => completeWithSettings(messages, signal, 4096, onText),
+            { brief, library: projectDraftLibrary });
         },
         assistantEditDocument: (request) => runAssistantEdit(collabAgent, request, { citekeys: projectCitekeys }),
         collabHistoryList: ({ docKey }) => collabHistory.list(docKey),
