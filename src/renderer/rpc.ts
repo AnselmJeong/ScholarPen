@@ -46,6 +46,7 @@ import type { CollabOpenParams, CollabOpenResult, CollabUpdateMessage } from "..
 import type { AgentActivityMessage } from "../shared/collab/agent-types";
 import type { AssistantEditRequest, AssistantEditResult } from "../shared/agent-document-edit";
 import type { HistoryEntry, HistoryEntryKind, HistoryVersion } from "../shared/collab/history";
+import { cleanCompletion, DEFAULT_TYPE_AHEAD, type TypeAheadRequest, type TypeAheadResult } from "../shared/type-ahead";
 import type { Glossary } from "../shared/glossary";
 import type { ManuscriptMapView } from "../shared/manuscript-map";
 import type { CitationAuditView } from "../shared/citation-audit";
@@ -519,6 +520,7 @@ function mockRpc(method: string, _args: unknown[]): unknown {
       openaiApiKey: "",
       openaiBaseUrl: "https://api.openai.com/v1",
       openaiDefaultModel: "gpt-5.2",
+      typeAhead: DEFAULT_TYPE_AHEAD,
       theme: "system",
     },
     getOllamaModels: [],
@@ -564,6 +566,17 @@ async function call<T>(method: string, params?: unknown): Promise<T> {
     console.warn(`[RPC] Electrobun RPC failed for ${method}, using mock:`, err);
     return mockRpc(method, [params]) as T;
   }
+}
+
+/** Browser preview: a fixed suggestion in the `?demo` manuscript, nothing elsewhere. */
+async function previewTypeAhead(request: TypeAheadRequest): Promise<TypeAheadResult> {
+  if (!isDemoPreview()) return { requestId: request.requestId, text: "" };
+  await new Promise(resolve => setTimeout(resolve, request.manual ? 700 : 350));
+  const korean = /[\p{Script=Hangul}]/u.test(request.before.slice(-200));
+  const raw = korean
+    ? " 이러한 결과는 과제 부하에 따라 수면 박탈의 효과 크기가 달라질 수 있음을 시사한다."
+    : " Separating the two load conditions lets us test whether the deficit grows with task demands.";
+  return { requestId: request.requestId, text: cleanCompletion(raw, request.before, request.after, request.manual) };
 }
 
 const previewExtensions: ExtensionInfo[] = bundledManifests.map(manifest => ({ manifest, enabled: true, state: "inactive", running: 0 }));
@@ -790,6 +803,10 @@ export const rpc = {
   collabAgentStatus: (docKey: string) => call<AgentActivityMessage>("collabAgentStatus", { docKey }),
   collabUndoAI: (docKey: string) => call<boolean>("collabUndoAI", { docKey }),
   collabSetAgentPaused: (paused: boolean) => call<void>("collabSetAgentPaused", { paused }),
+  typeAheadSuggest: (request: TypeAheadRequest) =>
+    electrobun ? call<TypeAheadResult>("typeAheadSuggest", request) : previewTypeAhead(request),
+  typeAheadCancel: (requestId: string) =>
+    electrobun ? call<void>("typeAheadCancel", { requestId }) : Promise.resolve(),
   collabSetReviewCategory: (docKey: string, category: ReviewCategory, enabled: boolean) =>
     call<ProjectReviewSettings>("collabSetReviewCategory", { docKey, category, enabled }),
   collabReviewSection: (docKey: string, blockId: string) =>

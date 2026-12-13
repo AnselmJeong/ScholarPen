@@ -435,6 +435,42 @@ body {
 .dark .sp-show-ai-authorship .bn-editor [data-ai-authored] { background: rgba(167, 139, 250, 0.16); }
 .editor-pane-toggle[aria-pressed="true"] { color: hsl(var(--primary)); }
 
+/* Type-ahead (components/editor/type-ahead.ts): the AI's next words in grey after the cursor, never part of the text. */
+.bn-editor .sp-type-ahead,
+.bn-editor .sp-type-ahead-loading,
+.bn-editor .sp-type-ahead-notice {
+  white-space: pre-wrap;
+  pointer-events: none;
+  user-select: none;
+}
+.bn-editor .sp-type-ahead { color: hsl(var(--muted-foreground) / 0.85); }
+.bn-editor .sp-type-ahead-key {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 4px;
+  font-family: var(--font-mono-ui);
+  font-size: 10px;
+  line-height: 1.5;
+  vertical-align: 1px;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+}
+.bn-editor .sp-type-ahead-loading {
+  margin-left: 2px;
+  color: hsl(var(--muted-foreground));
+  animation: sp-type-ahead-pulse 1s ease-in-out infinite;
+}
+@keyframes sp-type-ahead-pulse { 50% { opacity: 0.25; } }
+.bn-editor .sp-type-ahead-notice {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+}
+
 /* Section headings carry the AI work-zone agreement as a small badge. */
 .bn-editor .bn-block[data-ai-zone] { position: relative; }
 .bn-editor .bn-block[data-ai-zone]::after {

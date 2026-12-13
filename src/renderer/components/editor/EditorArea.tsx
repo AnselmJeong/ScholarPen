@@ -89,6 +89,8 @@ import { SuggestionReviewBar } from "./SuggestionReviewBar";
 import { ReviewMargin, type MarginPresentation } from "./ReviewMargin";
 import { isBrowserDemo, placeDemoProposal } from "../../collab/demo-proposals";
 import { ZONES_MAP } from "../../../shared/collab/zones";
+import { TypeAheadExtension } from "./type-ahead";
+import { typeAheadConfig } from "../../ai/type-ahead-config";
 import { COLLAB_FRAGMENT } from "../../../shared/collab/protocol";
 import { authorshipBlindSlice } from "../../../shared/collab/ai-authorship";
 
@@ -242,6 +244,9 @@ function CollabEditorArea({
   // Shared by the suggestion-review plugin and the review bar.
   const [reviewStore] = useState(createReviewStore);
   const reviewMode = useSyncExternalStore(reviewStore.subscribe, () => reviewStore.mode);
+  // Type-ahead asks Bun for context of this document; read at request time, the editor is not rebuilt for it.
+  const typeAheadTarget = useRef({ projectPath: project.path, filename: documentFilename || "manuscript.scholarpen.json" });
+  typeAheadTarget.current = { projectPath: project.path, filename: documentFilename || "manuscript.scholarpen.json" };
   // BlockNote 0.57 binds the editor to Yjs through withCollaboration (an editor option no longer does).
   const editor = useCreateBlockNote(withCollaboration({
     schema: scholarSchema,
@@ -263,6 +268,13 @@ function CollabEditorArea({
       SuggestionReviewExtension({ store: reviewStore }),
       AISelectionTargetExtension(),
       AIAuthorshipExtension(),
+      TypeAheadExtension({
+        config: typeAheadConfig,
+        target: () => typeAheadTarget.current,
+        zones: peer.ydoc.getMap(ZONES_MAP),
+        request: (request) => rpc.typeAheadSuggest(request),
+        cancel: (requestId) => rpc.typeAheadCancel(requestId).catch(() => undefined),
+      }),
       AIExtension({
         // BlockNote's own AI writes under the same name and colour as the AI collaborator.
         agentCursor: { name: SCHOLARPEN_AI.name, color: SCHOLARPEN_AI.color },

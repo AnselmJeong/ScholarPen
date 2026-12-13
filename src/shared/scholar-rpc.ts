@@ -19,6 +19,7 @@ import type { CollabOpenParams, CollabOpenResult, CollabUpdateMessage } from "./
 import type { AgentActivityMessage } from "./collab/agent-types";
 import type { AssistantEditRequest, AssistantEditResult } from "./agent-document-edit";
 import type { HistoryEntry, HistoryEntryKind, HistoryVersion } from "./collab/history";
+import type { TypeAheadRequest, TypeAheadResult } from "./type-ahead";
 import type {
   OllamaStatus,
   ProjectInfo,
@@ -239,6 +240,9 @@ type BunRequests = RPCSchema<{
     collabSetReviewCategory: { params: { docKey: string; category: ReviewCategory; enabled: boolean }; response: ProjectReviewSettings };
     collabReviewSection: { params: { docKey: string; blockId: string }; response: void };
     collabDraftSection: { params: { docKey: string; blockId: string; brief?: string }; response: void };
+    /** Next words for the editor's cursor (grey type-ahead text); a newer request cancels older ones. */
+    typeAheadSuggest: { params: TypeAheadRequest; response: TypeAheadResult };
+    typeAheadCancel: { params: { requestId: string }; response: void };
     /** Applies an edit the Assistant tab wrote to an open manuscript, through ScholarPen AI's edit path. */
     assistantEditDocument: { params: AssistantEditRequest; response: AssistantEditResult };
     // Version history of an open document (see bun/collab/history)

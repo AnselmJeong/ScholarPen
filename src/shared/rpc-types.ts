@@ -1,3 +1,4 @@
+import type { TypeAheadSettings } from "./type-ahead";
 import type { PunctuationPolicy } from "./writing-preferences";
 // Shared RPC type definitions between Main process and Webview
 
@@ -387,6 +388,8 @@ export interface AppSettings {
   openAlexApiKey: string;
   ncbiApiKey: string;
   paperclipApiKey: string;
+  /** Grey next-words suggestions while writing (see shared/type-ahead.ts); absent in settings saved before it. */
+  typeAhead?: TypeAheadSettings;
   /** @deprecated Migrated to sidebarAgentProvider. */
   aiBackend?: "ollama" | "claude";
   /** @deprecated Migrated to anthropicDefaultModel/sidebarAgentModel. */

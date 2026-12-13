@@ -46,6 +46,7 @@ import { waitForDocumentEditor, type AssistantEditDispatch } from "./ai/document
 import type { AssistantEditRequest } from "@shared/agent-document-edit";
 import { ProjectPanel } from "./components/sidebar/ProjectPanel";
 import { CitationAuditPanel } from "./components/sidebar/CitationAuditPanel";
+import { setTypeAheadSettings } from "./ai/type-ahead-config";
 
 type AppView = "editor" | "settings";
 type SaveStatus = "saved" | "saving" | "unsaved";
@@ -200,6 +201,7 @@ export function App() {
   // Load AI backend setting once on mount
   useEffect(() => {
     rpc.getSettings()
+      .then((s) => { setTypeAheadSettings(s); return s; })
       .then((s) => setAppSettings({
         sidebarAgentProvider: s.sidebarAgentProvider ?? "ollama",
         sidebarAgentModel: s.sidebarAgentModel ?? s.ollamaDefaultModel ?? "qwen3.5:397b",
@@ -757,6 +759,7 @@ export function App() {
                 onClose={() => setCurrentView("editor")}
                 onSettingsSaved={(saved) => {
                   refreshProjects();
+                  setTypeAheadSettings(saved);
                   setAppSettings({
                     sidebarAgentProvider: saved.sidebarAgentProvider ?? "ollama",
                     sidebarAgentModel: saved.sidebarAgentModel ?? saved.ollamaDefaultModel ?? "qwen3.5:397b",

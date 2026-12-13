@@ -53,6 +53,7 @@ import { assistantEditRules, runAssistantEdit } from "./collab/agent/assistant-e
 import { setDocumentEditGuide } from "./agent/document-edit-guide";
 import { parseBibtexCitekeys } from "../shared/bibtex-utils";
 import { completeAgentModel } from "./agent/providers";
+import { TypeAheadService } from "./agent/type-ahead";
 import type { AgentActivityMessage } from "../shared/collab/agent-types";
 
 function buildSubprocessEnv(): Record<string, string> {
@@ -145,6 +146,15 @@ const collabReviewer = new Reviewer(collabAgent, {
     const bibtex = await fileSystem.loadBibtex(projectPath).catch(() => "");
     return bibtex.trim() ? new Set(parseBibtexCitekeys(bibtex)) : null;
   },
+});
+// Type-ahead: next-words suggestions at the editor's cursor, from the open document and related passages of the project.
+const typeAhead = new TypeAheadService({
+  settings: () => fileSystem.getSettings(),
+  complete: completeAgentModel,
+  paused: () => collabAgent.isPaused(),
+  resolveProject: (projectPath) => fileSystem.resolveProjectPath(projectPath),
+  guide: (projectPath) => projectWriting.guide(projectPath),
+  style: async (projectPath, language) => (await styleContext(projectPath, { purpose: "draft", language })).text,
 });
 // The Assistant edits open manuscripts through the agent's own edit path; its prompt carries the document's rules.
 const projectCitekeys = async (projectPath: string) => {
@@ -296,6 +306,7 @@ async function releaseProject(projectPath: string): Promise<void> {
     await releaseCitationSourceIndex(root);
     await releaseProjectSourceIndex(root);
     releaseAgentThreadStore(root);
+    typeAhead.release(root);
   }
 }
 
@@ -702,6 +713,8 @@ async function main() {
         collabHistoryVersion: ({ docKey, entryId }) => collabHistory.version(docKey, entryId),
         collabHistoryCheckpoint: ({ docKey, kind, label }) => collabHistory.checkpoint(docKey, { kind, label }),
         collabHistoryName: ({ docKey, entryId, name }) => collabHistory.name(docKey, entryId, name),
+        typeAheadSuggest: (request) => typeAhead.suggest(request),
+        typeAheadCancel: ({ requestId }) => typeAhead.cancel(requestId),
         collabSetAgentPaused: ({ paused }) => {
           collabAgent.setPaused(paused);
           for (const session of collabRegistry.list()) sendCollabActivity?.(collabAgentStatus(session.docKey));

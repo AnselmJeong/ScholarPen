@@ -15,6 +15,7 @@ import type {
   BibliographyMergeResult,
 } from "../../shared/rpc-types";
 import { DEFAULT_OLLAMA_BASE_URL } from "../../shared/ollama-connection";
+import { DEFAULT_TYPE_AHEAD, normalizeTypeAhead } from "../../shared/type-ahead";
 import { deduplicateBibtex } from "../../shared/bibtex-utils";
 import { seedAppInstructions } from "../agent/app-skills";
 import { ProjectReferenceIndex } from "./project-references";
@@ -81,6 +82,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   openAlexApiKey: "",
   ncbiApiKey: "",
   paperclipApiKey: "",
+  typeAhead: DEFAULT_TYPE_AHEAD,
   theme: "system",
 };
 
@@ -163,6 +165,7 @@ export function normalizeSettings(parsed: PersistedAppSettings): AppSettings {
         ? parsed.paperclipApiKey.trim()
         : DEFAULT_SETTINGS.paperclipApiKey,
     anthropicDefaultModel: parsed.anthropicDefaultModel ?? legacyClaudeModel,
+    typeAhead: normalizeTypeAhead(parsed.typeAhead),
     deepseekBaseUrl: parsed.deepseekBaseUrl ?? DEFAULT_SETTINGS.deepseekBaseUrl,
     deepseekDefaultModel: parsed.deepseekDefaultModel ?? DEFAULT_SETTINGS.deepseekDefaultModel,
     openaiBaseUrl: parsed.openaiBaseUrl ?? DEFAULT_SETTINGS.openaiBaseUrl,

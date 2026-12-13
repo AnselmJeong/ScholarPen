@@ -24,6 +24,7 @@ import type { LLMProvider, OllamaStatus, AppSettings } from "@shared/rpc-types";
 import { CodexConnection } from "./CodexConnection";
 import { DEFAULT_OLLAMA_BASE_URL } from "@shared/ollama-connection";
 import { ExternalLink, SettingsError, SettingsNote, SettingsSection } from "./settings-kit";
+import { TypeAheadSettingsSection } from "./TypeAheadSettings";
 
 interface SettingsPageProps {
   ollamaStatus: OllamaStatus;
@@ -389,6 +390,8 @@ export function SettingsPage({ ollamaStatus, onClose, onSettingsSaved }: Setting
           를 따릅니다.
         </SettingsNote>
       </SettingsSection>
+
+      <TypeAheadSettingsSection settings={settings} onChange={(typeAhead) => updateSetting("typeAhead", typeAhead)} />
     </>
   );
 
